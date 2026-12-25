@@ -936,6 +936,11 @@ _HYPR_WAKE_PREFIXES = (
     "focusedmon>>",
     "focusedmonv2>>",
     "activespecial>>",
+    "activewindow>>",
+    "activewindowv2>>",
+    "moveworkspace>>",
+    "moveworkspacev2>>",
+    "changeworkspaceid>>",
     "movewindow>>",
     "movewindowv2>>",
     "openwindow>>",
@@ -970,17 +975,103 @@ def _watch_hypr_events(wake_ev):
         time.sleep(1.0)
 
 
+def _monitors_and_active_ws():
+    rects = []
+    active_ws = set()
+    for m in hypr_json("monitors"):
+        scale = m.get("scale") or 1.0
+        mw, mh = m["width"], m["height"]
+        if m.get("transform", 0) % 2 == 1:
+            mw, mh = mh, mw
+        rects.append((m["x"], m["y"], round(mw / scale), round(mh / scale)))
+        ws_id = (m.get("activeWorkspace") or {}).get("id")
+        if ws_id is not None:
+            active_ws.add(ws_id)
+    if not active_ws:
+        ws_id = (hypr_json("activeworkspace") or {}).get("id")
+        if ws_id is not None:
+            active_ws.add(ws_id)
+    return rects, active_ws
+
+
 def watch():
     wake_ev = threading.Event()
+    ocr_cv = threading.Condition()
+    ocr_state = {"visible": False, "gen": 0, "w": None, "rects": [], "found": None}
     threading.Thread(target=_watch_hypr_events, args=(wake_ev,), daemon=True).start()
-    last = None
+
+    def _ocr_worker():
+        last_sig = None
+        last_ocr_at = 0.0
+        miss_count = 0
+        last_gen = 0
+        while True:
+            with ocr_cv:
+                while not ocr_state["visible"]:
+                    miss_count = 0
+                    ocr_cv.wait()
+                gen = ocr_state["gen"]
+                w = ocr_state["w"]
+                rects = list(ocr_state["rects"])
+                cur_found = ocr_state["found"]
+            if gen != last_gen:
+                last_gen = gen
+                with ocr_cv:
+                    ocr_cv.wait_for(lambda: not ocr_state["visible"] or ocr_state["gen"] != last_gen, timeout=0.06)
+                    if not ocr_state["visible"]:
+                        miss_count = 0
+                        continue
+            try:
+                act = hypr_json("activewindow")
+                focused = act.get("address") == w.get("address")
+                title, t_vis = readtitle(w, rects)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                focused, title, t_vis = False, None, False
+            if t_vis and title is not None:
+                sig_im = title.resize((180, 26), Image.Resampling.NEAREST)
+                signature = sig_im.point(lambda p: 255 if p < 120 else 0).tobytes()
+                sig_same = signature == last_sig
+                cooldown_active = cur_found is None and (time.monotonic() - last_ocr_at) < 2.0
+                if sig_same and (cur_found is not None or cooldown_active):
+                    if cur_found is not None:
+                        miss_count = 0
+                else:
+                    last_ocr_at = time.monotonic()
+                    try:
+                        resolved = resolve(ocr(title), index())
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        resolved = None
+                    if resolved:
+                        changed = resolved != cur_found
+                        with ocr_cv:
+                            ocr_state["found"] = resolved
+                        last_sig = signature
+                        miss_count = 0
+                        if changed:
+                            wake_ev.set()
+                    elif focused:
+                        miss_count += 1
+                        if miss_count >= 4:
+                            had = cur_found is not None
+                            with ocr_cv:
+                                ocr_state["found"] = None
+                            last_sig = signature
+                            if had:
+                                wake_ev.set()
+            elif cur_found is not None:
+                miss_count = 0
+            with ocr_cv:
+                ocr_cv.wait_for(lambda: not ocr_state["visible"] or ocr_state["gen"] != last_gen, timeout=0.18)
+
+    threading.Thread(target=_ocr_worker, daemon=True).start()
     missing = time.monotonic()
     previous = None
-    found = None
     last_geom = None
-    miss_count = 0
+    hidden_sent = False
+    ocr_visible = False
     while True:
-        sleep_s = 0.08
+        wake_ev.clear()
+        sleep_s = 0.12
         try:
             clients = hypr_json("clients")
             w = next(
@@ -988,57 +1079,54 @@ def watch():
                 None,
             )
             if not w:
-                GLib.idle_add(_set_visible, False)
-                previous = found = last = last_geom = None
-                miss_count = 0
+                if not hidden_sent:
+                    GLib.idle_add(_set_visible, False)
+                    hidden_sent = True
+                with ocr_cv:
+                    ocr_state["visible"] = False
+                    ocr_state["found"] = None
+                    ocr_cv.notify_all()
+                ocr_visible = False
+                previous = last_geom = None
                 if time.monotonic() - missing > 30:
                     if not any(c.get("class", "").lower() == "bias fx 2_x64.exe" for c in clients):
                         GLib.idle_add(shutdown)
                         return
                     missing = time.monotonic()
-                time.sleep(1.0)
+                wake_ev.wait(1.0)
                 continue
             missing = time.monotonic()
-            ws = hypr_json("activeworkspace")
-            rects = monitor_rects()
+            rects, active_ws = _monitors_and_active_ws()
             geom = (w["at"][0], w["at"][1], w["size"][0], w["size"][1])
-            if w.get("workspace", {}).get("id") != ws.get("id") or w.get("hidden") or not rect_overlaps_any(*geom, rects):
-                GLib.idle_add(_set_visible, False)
+            if w.get("workspace", {}).get("id") not in active_ws or w.get("hidden") or not rect_overlaps_any(*geom, rects):
+                if not hidden_sent:
+                    GLib.idle_add(_set_visible, False)
+                    hidden_sent = True
+                if ocr_visible:
+                    ocr_visible = False
+                    with ocr_cv:
+                        ocr_state["visible"] = False
+                        ocr_cv.notify_all()
                 previous = None
                 last_geom = None
                 wake_ev.wait(0.45)
-                wake_ev.clear()
                 continue
+            hidden_sent = False
             moving = last_geom is not None and geom != last_geom
-            returning = previous is None and found is not None
             last_geom = geom
-            if (moving or returning) and found is not None:
-                sleep_s = 0.016 if moving else 0.08
-            else:
-                act = hypr_json("activewindow")
-                focused = act.get("address") == w.get("address")
-                try:
-                    title, t_vis = readtitle(w, rects)
-                except (OSError, ValueError, subprocess.SubprocessError):
-                    title, t_vis = None, False
-                if t_vis and title is not None:
-                    sig_im = title.resize((180, 26), Image.Resampling.NEAREST)
-                    signature = sig_im.point(lambda p: 255 if p < 120 else 0).tobytes()
-                    if signature == last and found is not None:
-                        miss_count = 0
-                    else:
-                        resolved = resolve(ocr(title), index())
-                        if resolved:
-                            found = resolved
-                            last = signature
-                            miss_count = 0
-                        elif focused:
-                            miss_count += 1
-                            if miss_count >= 4:
-                                found = None
-                                last = signature
-                elif found is not None:
-                    miss_count = 0
+            if moving:
+                sleep_s = 0.016
+            became_visible = not ocr_visible
+            ocr_visible = True
+            with ocr_cv:
+                if became_visible:
+                    ocr_state["gen"] += 1
+                ocr_state["visible"] = True
+                ocr_state["w"] = w
+                ocr_state["rects"] = rects
+                found = ocr_state["found"]
+                if became_visible:
+                    ocr_cv.notify_all()
             preset_uuid = found[1].name if found else ""
             preset_name = found[0] if found else ""
             bank_name = found[2] if found and len(found) > 2 else ""
@@ -1057,11 +1145,12 @@ def watch():
                 GLib.idle_add(show, *state)
                 previous = state
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-            GLib.idle_add(_set_visible, False)
-            previous = last = last_geom = None
+            if not hidden_sent:
+                GLib.idle_add(_set_visible, False)
+                hidden_sent = True
+            previous = last_geom = None
             sleep_s = 0.45
         wake_ev.wait(sleep_s)
-        wake_ev.clear()
 
 
 Gtk.init()
@@ -2016,6 +2105,8 @@ def _set_tabs_open(open_state):
 
 def _set_visible(visible):
     if not visible:
+        if not win.get_visible():
+            return
         _stop_nudge_repeat()
         _stop_tab_anim()
         if _ui["tab_canvas"] is not None:
@@ -5565,6 +5656,23 @@ def _render_song_info(song_info, x, y, width, height, monitor, bank_changed=Fals
 def show(active_preset, preset_song, x, y, width, height, monitor):
     preset_uuid, _preset_name, bank_name = active_preset
     prev_uuid = _ui["preset_uuid"]
+    # Zero-I/O fast path when returning to the workspace with the same preset & unchanged songs.json.
+    if (
+        not win.get_visible()
+        and _ui["song"] is not None
+        and preset_uuid == prev_uuid
+        and _mtime(songs_file) == _songs_cache[0]
+    ):
+        pos_key = (x, y, width, height, monitor)
+        if _ui["pos"] != pos_key:
+            _position(x, y, width, height, *_ui["size"])
+            _ui["pos"] = pos_key
+        win.set_visible(True)
+        _refresh_player_widgets()
+        if _ui["tabs_open"] and _ui["cur_playing"]:
+            _ensure_tab_anim_timer()
+        return
+
     preset_changed = bool(preset_uuid and preset_uuid != prev_uuid)
     _ui["preset_uuid"] = preset_uuid
     _ui["active_preset"] = active_preset
