@@ -1,0 +1,28 @@
+{
+   "LivePresets" : [
+      {
+         "display_order" : 0,
+         "is_favorite" : false,
+         "preset_name" : "Tool",
+         "preset_uuid" : "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264"
+      },
+      {
+         "display_order" : 1,
+         "is_favorite" : false,
+         "preset_name" : "Tool - Pneuma",
+         "preset_uuid" : "B1272D0F-0164-4D3A-B600-74DA32F8EB3A"
+      },
+      {
+         "display_order" : 2,
+         "is_favorite" : false,
+         "preset_name" : "Pneuma - Tool",
+         "preset_uuid" : "AA57F5FD-9D5C-43B9-B4F3-B5DA05D95EAF"
+      },
+      {
+         "display_order" : 3,
+         "is_favorite" : false,
+         "preset_name" : "Tool - Pneuma - Bass",
+         "preset_uuid" : "3F83CBAF-A79B-4F89-BE4A-1DC851FA805F"
+      }
+   ]
+}

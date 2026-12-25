@@ -1,0 +1,21 @@
+{
+   "add_time" : "2024-09-23T18:57:46.949+02:00",
+   "author" : "",
+   "is_new" : false,
+   "licenseTierReq" : {
+      "Amp2LE" : true,
+      "Amp2License" : 3,
+      "Fx2LE" : false,
+      "Fx2License" : 3,
+      "celestion_classic" : false,
+      "expansion_acoustic" : false,
+      "expansion_bass" : true,
+      "expansion_jhs" : false,
+      "expansion_metal" : false,
+      "expansion_modern_metal" : false,
+      "jimi_hendrix" : false,
+      "modern_vintage" : false
+   },
+   "modified_time" : "2026-12-25T08:29:34.198+01:00",
+   "name" : "Tool - Pneuma - Bass"
+}

@@ -1,0 +1,52 @@
+{
+   "LivePresets": [
+      {
+         "display_order": 0,
+         "is_favorite": false,
+         "preset_name": "Justin Chancellor",
+         "preset_uuid": "09F278F7-8016-4E64-AFB4-B38FF648102F"
+      },
+      {
+         "display_order": 1,
+         "is_favorite": false,
+         "preset_name": "Tool - Forty Six & 2 - GPT-6.3 Astra Medium",
+         "preset_uuid": "2BD4AAE5-142A-4B11-B5B8-0073FA984558"
+      },
+      {
+         "display_order": 2,
+         "is_favorite": false,
+         "preset_name": "Tool - Pneuma - GPT-6.3 Astra Medium",
+         "preset_uuid": "FC35ED71-B2FA-4074-B12A-32147784F8D2"
+      },
+      {
+         "display_order": 3,
+         "is_favorite": false,
+         "preset_name": "Tool - Schism - GPT-6.3 Astra Medium",
+         "preset_uuid": "6B6EE64E-5CBC-4D6B-8DC7-52D5C5A7FC0A"
+      },
+      {
+         "display_order": 4,
+         "is_favorite": false,
+         "preset_name": "Tool - Schism - Gemini Neon High",
+         "preset_uuid": "B99EC6B6-A3EA-405F-83FD-2F754DFDC640"
+      },
+      {
+         "display_order": 5,
+         "is_favorite": false,
+         "preset_name": "Tool - Pneuma - Gemini Neon High",
+         "preset_uuid": "790E55C9-A89E-4C0B-A282-81770A332A9B"
+      },
+      {
+         "display_order": 6,
+         "is_favorite": false,
+         "preset_name": "Zzz 3",
+         "preset_uuid": "BCC18139-2A32-4740-8C2F-DAFB25F31E40"
+      },
+      {
+         "display_order": 7,
+         "is_favorite": false,
+         "preset_name": "Zzz 4",
+         "preset_uuid": "2CE934F5-9E14-4D50-83F3-93F72CF03E0F"
+      }
+   ]
+}

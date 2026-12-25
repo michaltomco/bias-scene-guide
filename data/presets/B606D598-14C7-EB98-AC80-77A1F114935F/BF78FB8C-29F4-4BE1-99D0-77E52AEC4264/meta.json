@@ -1,0 +1,21 @@
+{
+   "add_time" : "2019-05-02T19:56:46.101+02:00",
+   "author" : "",
+   "is_new" : false,
+   "licenseTierReq" : {
+      "Amp2LE" : true,
+      "Amp2License" : 2,
+      "Fx2LE" : false,
+      "Fx2License" : 2,
+      "celestion_classic" : false,
+      "expansion_acoustic" : false,
+      "expansion_bass" : false,
+      "expansion_jhs" : false,
+      "expansion_metal" : false,
+      "expansion_modern_metal" : false,
+      "jimi_hendrix" : false,
+      "modern_vintage" : false
+   },
+   "modified_time" : "2026-12-25T09:16:01.070+01:00",
+   "name" : "Tool"
+}

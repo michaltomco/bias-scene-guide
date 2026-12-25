@@ -3,3 +3,11 @@ __pycache__/
 .venv/
 state.json
 .DS_Store
+*.mp3
+*.wav
+*.flac
+*.ogg
+*.f32
+thumbnail.png
+.jwt_token
+.license

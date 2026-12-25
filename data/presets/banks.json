@@ -1,0 +1,28 @@
+{
+  "LiveBanks": [
+    {
+      "bank_folder": "B606D598-14C7-EB98-AC80-77A1F114935F",
+      "bank_name": "Bank 1",
+      "display_order": 9,
+      "is_cloud": false,
+      "is_factory": false,
+      "user_id": ""
+    },
+    {
+      "bank_folder": "6683CD2A-39D9-EEC0-6510-369203A24FFE",
+      "bank_name": "AI Bass",
+      "display_order": 10,
+      "is_cloud": false,
+      "is_factory": false,
+      "user_id": ""
+    },
+    {
+      "bank_folder": "5DE260CE-494A-4552-886A-A30ACB080DF2",
+      "bank_name": "AI Guitar",
+      "display_order": 11,
+      "is_cloud": false,
+      "is_factory": false,
+      "user_id": ""
+    }
+  ]
+}

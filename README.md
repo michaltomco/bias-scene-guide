@@ -8,12 +8,12 @@ A floating GTK4 Wayland (`gtk4-layer-shell`) play-along song player and hands-fr
 - **Live window tracking & docking**: Tracks the BIAS FX 2 window over Hyprland's IPC socket, reads the active preset title via `grim` + `tesseract` OCR, and dynamically docks left or right without stealing focus.
 - **Instant stem switching**: Seamlessly switches between `Full`, `No Bass`, and `Bass` tracks during playback using `mpv` IPC.
 - **Interactive Cairo timeline**: Compact bar with color-coded scene segments from `0:00` and click/drag scrubbing.
-- **Inline timeline editor**: Pencil button in the bottom-right control bar (next to Auto-switch) opens a collapsible list of scene switches (order number, scene `1`–`4` picker, editable `M:SS` timestamp, delete `×`, and `+`) that saves directly to `songs.json`.
-- **Compact bottom control bar**:
-  - Clickable **Volume** button opening a collapsible slider drawer (starts at 50% on launch; right-click to mute, scroll wheel to adjust ±5%).
-  - **Range Loop** button (circular arrows next to Volume) loops the whole song while the menu is open; adjust custom `START` / `END` timestamps (`M:SS.cc` with `±0.25s` nudge buttons) or use the single range button on each `start – end` milestone row (`[` sets start, clicking the same row turns it into `□` to loop only that scene, clicking another row sets `]` end; clicking `□` or `[` with end clears selection, clicking `]` removes only end). Clicking the Loop button again (or `Esc`) closes the menu and stops all looping.
+- **Inline timeline editor**: Pencil button on the bottom-right control bar (next to Loop) opens a collapsible list of scene switches (order number, scene `1`–`4` picker, editable `M:SS.cc` timestamp with hold-to-repeat `±0.25s` nudge buttons, delete `×`, and `+`) that saves directly to `songs.json`.
+- **Compact bottom control bar** (`[Vol] [Auto]` | `[|◀] [◀◀] [▶] [▶▶] [▶|]` | `[Edit] [Loop]`):
+  - Clickable **Volume** button (far left) opening a collapsible slider drawer (starts at 50% on launch; right-click to mute, scroll wheel to adjust ±5%).
+  - **Auto-switch** toggle (lightning bolt, next to Volume) sending ALSA MIDI CC messages via `aseqsend` (`Midi Through:0`) at timeline markers while coexisting with a hardware footswitch.
   - **Prev / Seek back / Play-Pause / Seek forward / Next** transport buttons (`|◀` / `◀◀` / `▶` / `▶▶` / `▶|`) jumping between scene-switch moments or seeking ±5s.
-  - **Auto-switch** toggle (lightning bolt) sending ALSA MIDI CC messages via `aseqsend` (`Midi Through:0`) at timeline markers while coexisting with a hardware footswitch.
+  - **Range Loop** button (circular arrows, far right) loops the whole song while the menu is open; adjust custom `START` / `END` timestamps (`M:SS.cc` with `±0.25s` nudge buttons) or use the single range button on each `start – end` milestone row (`[` sets start, clicking the same row turns it into `□` to loop only that scene, clicking another row sets `]` end; clicking `□` or `[` with end clears selection, clicking `]` removes only end). Clicking the Loop button again (or `Esc`) closes the menu and stops all looping.
 - **BIAS FX 2-matched styling**: Charcoal surfaces (`#191919` / `#222222` / `#161616` / `#2c2c2c`), `#b0b0b0` resting vector icons, and `#ea9e24` active accents.
 
 ## Keyboard Shortcuts (while hovered)
@@ -74,12 +74,26 @@ To avoid layer fade-in/out animations when switching workspaces, add to your Hyp
 hl.layer_rule({ match = { namespace = "^bias-scene-guide$" }, no_anim = true, animation = "none" })
 ```
 
+## Backup & Restore (`./sync-data`)
+
+Song timelines, MIDI scene mappings, and custom (non-factory) BIAS FX 2 presets are persisted as plain JSON under `data/` (no audio stems, thumbnails, or auth/license files):
+
+- `data/songs.json` — song metadata, `preset_links`, and edited scene-switch timelines (symlinked live from `~/Documents/BIAS-FX2/songs/songs.json` so edits save straight into the repo).
+- `data/midi.json` — MIDI CC mapping for scene switching.
+- `data/presets/` — exported custom BIAS FX 2 banks (`preset.json`, `data.json`, and `meta.json` only).
+
+```bash
+./sync-data export    # snapshot current BIAS FX 2 custom presets & MIDI map into data/
+./sync-data restore   # link songs.json and restore MIDI map + custom presets (with backups)
+```
+
 ## Installation
 
 ```bash
 mkdir -p ~/.local/bin ~/.local/share/bias-guide
 ln -sf "$(pwd)/bias-scene-guide" ~/.local/bin/bias-scene-guide
 ln -sf "$(pwd)/guide.py" ~/.local/share/bias-guide/guide.py
+./sync-data restore
 ```
 
 Auto-switch preference persists in `~/.local/share/bias-guide/state.json`.

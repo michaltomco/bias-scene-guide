@@ -1,0 +1,19 @@
+{
+   "add_time" : "2026-12-25T08:53:22.552+01:00",
+   "author" : "Custom",
+   "is_new" : false,
+   "licenseTierReq" : {
+      "Fx2LE" : true,
+      "Fx2License" : 0,
+      "celestion_classic" : false,
+      "expansion_acoustic" : false,
+      "expansion_bass" : false,
+      "expansion_jhs" : false,
+      "expansion_metal" : false,
+      "expansion_modern_metal" : false,
+      "jimi_hendrix" : false,
+      "modern_vintage" : false
+   },
+   "modified_time" : "2026-12-25T09:12:54.494+01:00",
+   "name" : "Zzz 4"
+}

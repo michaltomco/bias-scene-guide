@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Export or restore BIAS FX 2 song timelines, MIDI map, and custom presets (JSON only)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+REPO_DIR = Path(__file__).resolve().parent
+DATA_DIR = REPO_DIR / "data"
+PRESETS_OUT = DATA_DIR / "presets"
+BIAS_DIR = Path.home() / "Games/bias-fx2/drive_c/users/steamuser/Documents/PositiveGrid/BIAS_FX2"
+GLOBAL_PRESETS = BIAS_DIR / "GlobalPresets"
+SONGS_JSON = Path.home() / "Documents/BIAS-FX2/songs/songs.json"
+PRESET_FILES = ("data.json", "meta.json")
+
+
+def _timestamp() -> str:
+    return time.strftime("%Y%m%d-%H%M%S")
+
+
+def _copy_if_different(src: Path, dst: Path) -> bool:
+    if not src.exists():
+        return False
+    if dst.exists() and src.resolve() == dst.resolve():
+        return False
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src, dst)
+    return True
+
+
+def _write_json(path: Path, data: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp.json")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    tmp.replace(path)
+
+
+def cmd_export() -> int:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    songs_dst = DATA_DIR / "songs.json"
+    songs_copied = False
+    if SONGS_JSON.exists():
+        if SONGS_JSON.resolve() != songs_dst.resolve():
+            _copy_if_different(SONGS_JSON, songs_dst)
+            songs_copied = True
+        else:
+            songs_copied = True
+
+    midi_src = BIAS_DIR / "midi.json"
+    midi_copied = _copy_if_different(midi_src, DATA_DIR / "midi.json")
+
+    bank_count = 0
+    preset_count = 0
+    bank_file = GLOBAL_PRESETS / "bank.json"
+    if bank_file.exists():
+        raw_banks = json.loads(bank_file.read_bytes())
+        custom_banks = [b for b in (raw_banks.get("LiveBanks") or []) if not b.get("is_factory")]
+        PRESETS_OUT.mkdir(parents=True, exist_ok=True)
+        _write_json(PRESETS_OUT / "banks.json", {"LiveBanks": custom_banks})
+
+        keep_bank_folders = set()
+        for bank in custom_banks:
+            bf = bank.get("bank_folder")
+            if not bf:
+                continue
+            keep_bank_folders.add(bf)
+            src_bank = GLOBAL_PRESETS / bf
+            if not src_bank.is_dir():
+                continue
+            bank_count += 1
+            dst_bank = PRESETS_OUT / bf
+            dst_bank.mkdir(parents=True, exist_ok=True)
+
+            _copy_if_different(src_bank / "preset.json", dst_bank / "preset.json")
+
+            keep_uuids = set()
+            for child in sorted(src_bank.iterdir()):
+                if not child.is_dir():
+                    continue
+                if not any((child / fname).is_file() for fname in PRESET_FILES):
+                    continue
+                keep_uuids.add(child.name)
+                preset_count += 1
+                dst_preset = dst_bank / child.name
+                dst_preset.mkdir(parents=True, exist_ok=True)
+                for fname in PRESET_FILES:
+                    fsrc = child / fname
+                    if fsrc.is_file():
+                        _copy_if_different(fsrc, dst_preset / fname)
+                for old_f in list(dst_preset.iterdir()):
+                    if old_f.name not in PRESET_FILES:
+                        if old_f.is_dir():
+                            shutil.rmtree(old_f)
+                        else:
+                            old_f.unlink()
+
+            for old_p in list(dst_bank.iterdir()):
+                if old_p.is_dir() and old_p.name not in keep_uuids:
+                    shutil.rmtree(old_p)
+
+        for old_b in list(PRESETS_OUT.iterdir()):
+            if old_b.is_dir() and old_b.name not in keep_bank_folders:
+                shutil.rmtree(old_b)
+
+    print(
+        f"Exported: songs.json={'ok' if songs_copied else 'missing'}, "
+        f"midi.json={'ok' if midi_copied else 'missing'}, "
+        f"{bank_count} custom banks, {preset_count} presets -> {DATA_DIR}"
+    )
+    return 0
+
+
+def cmd_restore() -> int:
+    ts = _timestamp()
+    songs_src = DATA_DIR / "songs.json"
+    if songs_src.exists():
+        SONGS_JSON.parent.mkdir(parents=True, exist_ok=True)
+        already_linked = (
+            SONGS_JSON.is_symlink() and SONGS_JSON.resolve() == songs_src.resolve()
+        )
+        if not already_linked:
+            if SONGS_JSON.exists() or SONGS_JSON.is_symlink():
+                bak = SONGS_JSON.with_name(f"songs.json.bak.{ts}")
+                shutil.move(str(SONGS_JSON), str(bak))
+                print(f"Backed up existing songs.json -> {bak}")
+            os.symlink(songs_src, SONGS_JSON)
+        print(f"Linked {SONGS_JSON} -> {songs_src}")
+
+    midi_src = DATA_DIR / "midi.json"
+    midi_dst = BIAS_DIR / "midi.json"
+    if midi_src.exists() and BIAS_DIR.exists():
+        if midi_dst.exists() and midi_dst.read_bytes() != midi_src.read_bytes():
+            bak = midi_dst.with_name(f"midi.json.bak.{ts}")
+            shutil.copy2(midi_dst, bak)
+            print(f"Backed up existing midi.json -> {bak}")
+        _copy_if_different(midi_src, midi_dst)
+        print(f"Restored {midi_dst}")
+
+    banks_src = PRESETS_OUT / "banks.json"
+    bank_count = 0
+    preset_count = 0
+    if banks_src.exists() and GLOBAL_PRESETS.exists():
+        exported_banks = json.loads(banks_src.read_bytes()).get("LiveBanks") or []
+        live_bank_file = GLOBAL_PRESETS / "bank.json"
+        if live_bank_file.exists():
+            raw_live = json.loads(live_bank_file.read_bytes())
+        else:
+            raw_live = {"Favorites": [], "LiveBanks": []}
+        live_banks = list(raw_live.get("LiveBanks") or [])
+        by_folder = {b.get("bank_folder"): i for i, b in enumerate(live_banks)}
+
+        changed_banks = False
+        for bank in exported_banks:
+            bf = bank.get("bank_folder")
+            if not bf:
+                continue
+            src_bank = PRESETS_OUT / bf
+            if not src_bank.is_dir():
+                continue
+            bank_count += 1
+            dst_bank = GLOBAL_PRESETS / bf
+            dst_bank.mkdir(parents=True, exist_ok=True)
+            _copy_if_different(src_bank / "preset.json", dst_bank / "preset.json")
+            for child in sorted(src_bank.iterdir()):
+                if not child.is_dir():
+                    continue
+                preset_count += 1
+                dst_preset = dst_bank / child.name
+                dst_preset.mkdir(parents=True, exist_ok=True)
+                for fname in PRESET_FILES:
+                    fsrc = child / fname
+                    if fsrc.is_file():
+                        _copy_if_different(fsrc, dst_preset / fname)
+            if bf in by_folder:
+                if live_banks[by_folder[bf]] != bank:
+                    live_banks[by_folder[bf]] = bank
+                    changed_banks = True
+            else:
+                live_banks.append(bank)
+                by_folder[bf] = len(live_banks) - 1
+                changed_banks = True
+
+        if changed_banks or not live_bank_file.exists():
+            if live_bank_file.exists():
+                bak = live_bank_file.with_name(f"bank.json.bak.{ts}")
+                shutil.copy2(live_bank_file, bak)
+                print(f"Backed up existing bank.json -> {bak}")
+            raw_live["LiveBanks"] = live_banks
+            _write_json(live_bank_file, raw_live)
+
+        print(f"Restored {bank_count} custom banks, {preset_count} presets -> {GLOBAL_PRESETS}")
+
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or argv[1] not in ("export", "restore"):
+        print(f"Usage: {Path(argv[0]).name} <export|restore>", file=sys.stderr)
+        return 2
+    return cmd_export() if argv[1] == "export" else cmd_restore()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))

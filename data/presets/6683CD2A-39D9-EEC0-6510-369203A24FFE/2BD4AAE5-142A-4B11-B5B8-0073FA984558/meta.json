@@ -1,0 +1,21 @@
+{
+   "add_time" : "2026-12-25T08:48:17.706+01:00",
+   "author" : "GPT-6.3 Astra medium",
+   "is_new" : false,
+   "licenseTierReq" : {
+      "Amp2LE" : true,
+      "Amp2License" : 2,
+      "Fx2LE" : true,
+      "Fx2License" : 0,
+      "celestion_classic" : false,
+      "expansion_acoustic" : false,
+      "expansion_bass" : false,
+      "expansion_jhs" : false,
+      "expansion_metal" : false,
+      "expansion_modern_metal" : false,
+      "jimi_hendrix" : false,
+      "modern_vintage" : false
+   },
+   "modified_time" : "2026-12-25T14:11:44.389+01:00",
+   "name" : "Tool - Forty Six & 2 - GPT-6.3 Astra Medium"
+}

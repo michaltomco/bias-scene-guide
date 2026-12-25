@@ -1,0 +1,28 @@
+{
+   "LivePresets": [
+      {
+         "display_order": 0,
+         "is_favorite": false,
+         "preset_name": "Zzz 1",
+         "preset_uuid": "F4C227FF-8AC5-4C83-8614-3AB13B721582"
+      },
+      {
+         "display_order": 1,
+         "is_favorite": false,
+         "preset_name": "Zzz 2",
+         "preset_uuid": "7B5B57F9-A401-4A12-B7F9-3FCA01F1A4F0"
+      },
+      {
+         "display_order": 2,
+         "is_favorite": false,
+         "preset_name": "Zzz 3",
+         "preset_uuid": "E1CDFBD4-291F-42F7-BAB3-42DFA218D856"
+      },
+      {
+         "display_order": 3,
+         "is_favorite": false,
+         "preset_name": "Zzz 4",
+         "preset_uuid": "0D65DC06-7E5F-432D-9288-7C7A23E863D1"
+      }
+   ]
+}
