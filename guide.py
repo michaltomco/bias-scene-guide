@@ -228,15 +228,16 @@ def save_song_timeline(slug, markers):
         for t, sc, lbl in sorted_markers
     ]
     try:
-        raw = json.loads(songs_file.read_bytes())
+        target = songs_file.resolve()
+        raw = json.loads(target.read_bytes())
         songs = raw.get("songs") or []
         for entry in songs:
             if entry.get("slug") == slug:
                 entry["timeline"] = payload_timeline
                 break
-        tmp = songs_file.with_suffix(".tmp.json")
+        tmp = target.with_suffix(".tmp.json")
         tmp.write_text(json.dumps(raw, indent=2) + "\n")
-        tmp.replace(songs_file)
+        tmp.replace(target)
         _songs_cache = (None, {"preset_links": {}, "songs": []})
     except (OSError, ValueError, AttributeError):
         pass
@@ -919,19 +920,19 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .edit-hdr { font: 700 10px sans-serif; color: #6e6e6e; }
 .edit-ord { font: 600 11px monospace; color: #888888; }
 .edit-scene-group { background: #222222; border-radius: 6px; padding: 2px; }
-.edit-sc { background: transparent; color: #888888; border-radius: 4px; font-size: 11px; font-weight: bold; min-width: 22px; min-height: 22px; padding: 0; }
+.edit-sc { background: transparent; color: #888888; border-radius: 4px; font-size: 11px; font-weight: bold; min-width: 20px; min-height: 22px; padding: 0; }
 .edit-sc:hover { background: #2e2e2e; color: #efefef; }
 .edit-sc.sc-on-1 { background: #eb9e24; color: #141414; }
 .edit-sc.sc-on-2 { background: #e07557; color: #141414; }
 .edit-sc.sc-on-3 { background: #5cbdb8; color: #141414; }
 .edit-sc.sc-on-4 { background: #eb5752; color: #141414; }
-.edit-time { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 600 12px monospace; min-height: 24px; min-width: 58px; padding: 0 6px; caret-color: #ea9e24; outline: none; box-shadow: none; }
+.edit-time { background: #222222; color: #efefef; border: 1px solid #363636; border-radius: 6px; font: 600 12px monospace; min-height: 24px; min-width: 58px; padding: 0 4px; caret-color: #ea9e24; outline: none; box-shadow: none; }
 .edit-time:focus-within { border-color: #ea9e24; outline: none; box-shadow: none; }
 .edit-time > text { outline: none; }
 .edit-time > text > selection,
 .edit-time > text > selection:focus-within,
 .edit-time selection { background-color: #ea9e24; color: #141414; }
-.edit-del { background: transparent; color: #888888; border-radius: 6px; font-size: 13px; font-weight: bold; min-width: 24px; min-height: 24px; padding: 0; }
+.edit-del { background: transparent; color: #888888; border-radius: 6px; font-size: 13px; font-weight: bold; min-width: 22px; min-height: 24px; padding: 0; }
 .edit-del:hover { background: rgba(235, 87, 82, 0.22); color: #eb5752; }
 .edit-add { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font-size: 15px; font-weight: bold; min-height: 26px; padding: 0 10px; }
 .edit-add:hover { background: #383838; color: #efefef; }
@@ -1059,7 +1060,7 @@ def _stop_nudge_repeat():
         _ui["nudge_timer"] = None
 
 
-def _attach_hold_repeat(btn, callback, delay_ms=350, interval_ms=80):
+def _attach_hold_repeat(btn, callback, active_check, delay_ms=350, interval_ms=80):
     gest = Gtk.GestureClick()
     gest.set_button(1)
     gest.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -1069,14 +1070,14 @@ def _attach_hold_repeat(btn, callback, delay_ms=350, interval_ms=80):
         callback()
 
         def _repeat():
-            if not _ui["loop_open"] or not _ui["song"]:
+            if not active_check() or not _ui["song"] or not win.get_visible():
                 _ui["nudge_timer"] = None
                 return False
             callback()
             return True
 
         def _start_repeat():
-            if not _ui["loop_open"] or not _ui["song"]:
+            if not active_check() or not _ui["song"] or not win.get_visible():
                 _ui["nudge_timer"] = None
                 return False
             callback()
@@ -1133,6 +1134,7 @@ def _set_edit_open(open_state):
             _set_loop_open(False)
         _rebuild_edit_rows()
     else:
+        _stop_nudge_repeat()
         if isinstance(win.get_focus(), Gtk.Editable):
             win.set_focus(None)
     _ui["edit_open"] = open_state
@@ -1721,16 +1723,12 @@ def _rebuild_loop_rows():
 
         if s_idx is not None and s_idx == e_idx and row_idx == s_idx:
             kind = "single"
-            tip = "Looping this scene (click to clear)"
         elif row_idx == s_idx:
             kind = "start"
-            tip = "Click to clear start & end" if e_idx is not None else "Click again to loop only this scene"
         elif row_idx == e_idx:
             kind = "end"
-            tip = "Click to remove end"
         else:
             kind = "none"
-            tip = "Click to set start" if s_idx is None else "Click to set end"
 
         sel_btn = Gtk.Button()
         sel_btn.add_css_class("loop-ab-btn")
@@ -1738,7 +1736,6 @@ def _rebuild_loop_rows():
             sel_btn.add_css_class("ab-on")
         sel_btn.set_focusable(False)
         sel_btn.set_focus_on_click(False)
-        sel_btn.set_tooltip_text(tip)
         if sgs is not None:
             sgs[2].add_widget(sel_btn)
         sel_icon = Gtk.DrawingArea()
@@ -1797,13 +1794,13 @@ def _rebuild_edit_rows(focus_time=None):
     sgs = _ui["edit_sgs"]
     focused_once = False
     for row_idx, (t, sc, lbl) in enumerate(markers):
-        row = Gtk.Box(spacing=6)
+        row = Gtk.Box(spacing=5)
         row.set_valign(Gtk.Align.CENTER)
         row_state = {"t": t, "sc": sc, "lbl": lbl}
 
         ord_lbl = Gtk.Label(label=f"{row_idx + 1}.", xalign=1)
         ord_lbl.add_css_class("edit-ord")
-        ord_lbl.set_size_request(22, -1)
+        ord_lbl.set_size_request(20, -1)
         if sgs is not None:
             sgs[0].add_widget(ord_lbl)
         row.append(ord_lbl)
@@ -1845,13 +1842,20 @@ def _rebuild_edit_rows(focus_time=None):
             sc_btns[s] = sb
         row.append(sc_group)
 
+        time_box = Gtk.Box(spacing=2, hexpand=True)
+        t_minus = Gtk.Button(label="−")
+        t_minus.add_css_class("loop-nudge")
+        t_minus.set_focusable(False)
+        t_minus.set_focus_on_click(False)
+        time_box.append(t_minus)
+
         entry = Gtk.Entry()
         entry.add_css_class("edit-time")
         entry.set_alignment(0.5)
-        entry.set_width_chars(6)
-        entry.set_max_width_chars(7)
+        entry.set_width_chars(7)
+        entry.set_max_width_chars(9)
         entry.set_hexpand(True)
-        entry.set_text(fmt_time(t))
+        entry.set_text(fmt_time_cs(t))
 
         def _commit_entry(unfocus=False, idx=row_idx, rs=row_state, ent=entry, rbox=row):
             if rbox.get_parent() is None or not _ui["song"]:
@@ -1859,11 +1863,11 @@ def _rebuild_edit_rows(focus_time=None):
             max_dur = _ui["cur_dur"] or _ui["song"][2]
             parsed = parse_time(ent.get_text(), max_dur)
             if parsed is None:
-                ent.set_text(fmt_time(rs["t"]))
+                ent.set_text(fmt_time_cs(rs["t"]))
                 if unfocus:
                     win.set_focus(None)
                 return
-            ent.set_text(fmt_time(parsed))
+            ent.set_text(fmt_time_cs(parsed))
             if abs(parsed - rs["t"]) < 1e-6:
                 if unfocus:
                     win.set_focus(None)
@@ -1881,11 +1885,45 @@ def _rebuild_edit_rows(focus_time=None):
             if unfocus:
                 win.set_focus(None)
 
+        def _nudge_row(delta, idx=row_idx, rs=row_state, ent=entry, rbox=row):
+            if rbox.get_parent() is None or not _ui["song"]:
+                return
+            if isinstance(win.get_focus(), Gtk.Editable):
+                win.set_focus(None)
+            cur_markers = list(_ui["song"][4])
+            if idx >= len(cur_markers):
+                return
+            max_dur = _ui["cur_dur"] or _ui["song"][2]
+            new_t = round(max(0.0, rs["t"] + delta), 2)
+            if max_dur > 0.0:
+                new_t = round(min(new_t, max_dur), 2)
+            if abs(new_t - rs["t"]) < 1e-6:
+                return
+            cur_markers[idx] = (new_t, rs["sc"], rs["lbl"])
+            sorted_markers = sorted(cur_markers, key=lambda m: (m[0], m[1]))
+            order_changed = sorted_markers != cur_markers
+            rs["t"] = new_t
+            ent.set_text(fmt_time_cs(new_t))
+            _apply_markers(cur_markers, rebuild_rows=False)
+            if order_changed:
+                _stop_nudge_repeat()
+                GLib.idle_add(_rebuild_edit_rows)
+
         entry.connect("activate", lambda _e, fn=_commit_entry: fn(unfocus=True))
         entry_focus = Gtk.EventControllerFocus()
         entry_focus.connect("leave", lambda _c, fn=_commit_entry: fn(unfocus=False))
         entry.add_controller(entry_focus)
-        row.append(entry)
+        time_box.append(entry)
+
+        t_plus = Gtk.Button(label="+")
+        t_plus.add_css_class("loop-nudge")
+        t_plus.set_focusable(False)
+        t_plus.set_focus_on_click(False)
+        time_box.append(t_plus)
+
+        _attach_hold_repeat(t_minus, lambda fn=_nudge_row: fn(-LOOP_NUDGE), active_check=lambda: _ui["edit_open"])
+        _attach_hold_repeat(t_plus, lambda fn=_nudge_row: fn(LOOP_NUDGE), active_check=lambda: _ui["edit_open"])
+        row.append(time_box)
 
         if not focused_once and focus_time is not None and abs(t - focus_time) < 1e-6:
             focused_once = True
@@ -1895,7 +1933,6 @@ def _rebuild_edit_rows(focus_time=None):
         del_btn.add_css_class("edit-del")
         del_btn.set_focusable(False)
         del_btn.set_focus_on_click(False)
-        del_btn.set_tooltip_text("Delete scene switch")
 
         def _on_delete(_b, idx=row_idx, rbox=row):
             if rbox.get_parent() is None or not _ui["song"]:
@@ -2519,7 +2556,7 @@ def _build_player(song):
     time_tot = label(meta, fmt_time(song_dur), "tcode", xalign=1)
     panel.append(meta)
 
-    # Row 4: Bottom controls ([Vol] [Loop] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Auto] [Edit])
+    # Row 4: Bottom controls ([Vol] [Auto] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Edit] [Loop])
     controls = Gtk.Box(spacing=0)
 
     left_ctrls = Gtk.Box(spacing=4)
@@ -2527,7 +2564,6 @@ def _build_player(song):
     vol_btn.add_css_class("vol-btn")
     vol_btn.set_focusable(False)
     vol_btn.set_focus_on_click(False)
-    vol_btn.set_tooltip_text("Volume (click for slider, right-click to mute)")
     if player._muted:
         vol_btn.add_css_class("muted")
     vol_icon = Gtk.DrawingArea()
@@ -2549,24 +2585,22 @@ def _build_player(song):
     vol_btn.add_controller(vol_scroll)
     left_ctrls.append(vol_btn)
 
-    loop_btn = Gtk.Button()
-    loop_btn.add_css_class("loop-btn")
-    loop_btn.set_focusable(False)
-    loop_btn.set_focus_on_click(False)
-    loop_btn.set_tooltip_text("Toggle section loop")
-    loop_icon = Gtk.DrawingArea()
-    loop_icon.set_content_width(18)
-    loop_icon.set_content_height(16)
-    loop_icon.set_halign(Gtk.Align.CENTER)
-    loop_icon.set_valign(Gtk.Align.CENTER)
-    loop_icon.set_draw_func(_draw_loop_icon)
-    loop_btn.set_child(loop_icon)
-    loop_btn.connect("clicked", lambda _b: _set_loop_open(not _ui["loop_open"]))
-    loop_rclick = Gtk.GestureClick()
-    loop_rclick.set_button(3)
-    loop_rclick.connect("pressed", lambda *_a: _reset_loop_full())
-    loop_btn.add_controller(loop_rclick)
-    left_ctrls.append(loop_btn)
+    auto_btn = Gtk.Button()
+    auto_btn.add_css_class("auto-btn")
+    auto_btn.set_focusable(False)
+    auto_btn.set_focus_on_click(False)
+    if _ui["auto_switch"]:
+        auto_btn.add_css_class("auto-on")
+    auto_icon = Gtk.DrawingArea()
+    auto_icon.set_content_width(18)
+    auto_icon.set_content_height(16)
+    auto_icon.set_halign(Gtk.Align.CENTER)
+    auto_icon.set_valign(Gtk.Align.CENTER)
+    auto_icon.set_draw_func(_draw_auto_icon)
+    auto_btn.set_child(auto_icon)
+    auto_btn.connect("clicked", lambda _b: _toggle_auto())
+    auto_btn.set_visible(bool(markers))
+    left_ctrls.append(auto_btn)
     controls.append(left_ctrls)
     controls.append(Gtk.Box(hexpand=True))
 
@@ -2575,7 +2609,6 @@ def _build_player(song):
     prev_btn.add_css_class("step-btn")
     prev_btn.set_focusable(False)
     prev_btn.set_focus_on_click(False)
-    prev_btn.set_tooltip_text("Previous scene switch")
     prev_icon = Gtk.DrawingArea()
     prev_icon.set_content_width(18)
     prev_icon.set_content_height(16)
@@ -2590,7 +2623,6 @@ def _build_player(song):
     rew_btn.add_css_class("step-btn")
     rew_btn.set_focusable(False)
     rew_btn.set_focus_on_click(False)
-    rew_btn.set_tooltip_text(f"Seek back {int(SEEK_STEP)}s")
     rew_icon = Gtk.DrawingArea()
     rew_icon.set_content_width(18)
     rew_icon.set_content_height(16)
@@ -2621,7 +2653,6 @@ def _build_player(song):
     fwd_btn.add_css_class("step-btn")
     fwd_btn.set_focusable(False)
     fwd_btn.set_focus_on_click(False)
-    fwd_btn.set_tooltip_text(f"Seek forward {int(SEEK_STEP)}s")
     fwd_icon = Gtk.DrawingArea()
     fwd_icon.set_content_width(18)
     fwd_icon.set_content_height(16)
@@ -2636,7 +2667,6 @@ def _build_player(song):
     next_btn.add_css_class("step-btn")
     next_btn.set_focusable(False)
     next_btn.set_focus_on_click(False)
-    next_btn.set_tooltip_text("Next scene switch")
     next_icon = Gtk.DrawingArea()
     next_icon.set_content_width(18)
     next_icon.set_content_height(16)
@@ -2650,29 +2680,10 @@ def _build_player(song):
     controls.append(Gtk.Box(hexpand=True))
 
     right_ctrls = Gtk.Box(spacing=4)
-    auto_btn = Gtk.Button()
-    auto_btn.add_css_class("auto-btn")
-    auto_btn.set_focusable(False)
-    auto_btn.set_focus_on_click(False)
-    if _ui["auto_switch"]:
-        auto_btn.add_css_class("auto-on")
-    auto_btn.set_tooltip_text("Auto-switch BIAS FX 2 scenes at timeline markers (hands-free mode)")
-    auto_icon = Gtk.DrawingArea()
-    auto_icon.set_content_width(18)
-    auto_icon.set_content_height(16)
-    auto_icon.set_halign(Gtk.Align.CENTER)
-    auto_icon.set_valign(Gtk.Align.CENTER)
-    auto_icon.set_draw_func(_draw_auto_icon)
-    auto_btn.set_child(auto_icon)
-    auto_btn.connect("clicked", lambda _b: _toggle_auto())
-    auto_btn.set_visible(bool(markers))
-    right_ctrls.append(auto_btn)
-
     edit_btn = Gtk.Button()
     edit_btn.add_css_class("edit-btn")
     edit_btn.set_focusable(False)
     edit_btn.set_focus_on_click(False)
-    edit_btn.set_tooltip_text("Edit scene timeline")
     edit_icon = Gtk.DrawingArea()
     edit_icon.set_content_width(18)
     edit_icon.set_content_height(16)
@@ -2682,6 +2693,24 @@ def _build_player(song):
     edit_btn.set_child(edit_icon)
     edit_btn.connect("clicked", lambda _b: _set_edit_open(not _ui["edit_open"]))
     right_ctrls.append(edit_btn)
+
+    loop_btn = Gtk.Button()
+    loop_btn.add_css_class("loop-btn")
+    loop_btn.set_focusable(False)
+    loop_btn.set_focus_on_click(False)
+    loop_icon = Gtk.DrawingArea()
+    loop_icon.set_content_width(18)
+    loop_icon.set_content_height(16)
+    loop_icon.set_halign(Gtk.Align.CENTER)
+    loop_icon.set_valign(Gtk.Align.CENTER)
+    loop_icon.set_draw_func(_draw_loop_icon)
+    loop_btn.set_child(loop_icon)
+    loop_btn.connect("clicked", lambda _b: _set_loop_open(not _ui["loop_open"]))
+    loop_rclick = Gtk.GestureClick()
+    loop_rclick.set_button(3)
+    loop_rclick.connect("pressed", lambda *_a: _reset_loop_full())
+    loop_btn.add_controller(loop_rclick)
+    right_ctrls.append(loop_btn)
     controls.append(right_ctrls)
     panel.append(controls)
 
@@ -2742,23 +2771,23 @@ def _build_player(song):
     sg_sc = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
     sg_del = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
 
-    hdr = Gtk.Box(spacing=6)
+    hdr = Gtk.Box(spacing=5)
     hdr.set_margin_end(12)
     ord_hdr = Gtk.Label(label="#", xalign=1)
     ord_hdr.add_css_class("edit-hdr")
-    ord_hdr.set_size_request(22, -1)
+    ord_hdr.set_size_request(20, -1)
     sg_ord.add_widget(ord_hdr)
     hdr.append(ord_hdr)
     sc_hdr = Gtk.Label(label="SCENE", xalign=0.5)
     sc_hdr.add_css_class("edit-hdr")
-    sc_hdr.set_size_request(98, -1)
+    sc_hdr.set_size_request(90, -1)
     sg_sc.add_widget(sc_hdr)
     hdr.append(sc_hdr)
     time_hdr = Gtk.Label(label="TIME", xalign=0.5, hexpand=True)
     time_hdr.add_css_class("edit-hdr")
     hdr.append(time_hdr)
     del_sp = Gtk.Box()
-    del_sp.set_size_request(24, -1)
+    del_sp.set_size_request(22, -1)
     sg_del.add_widget(del_sp)
     hdr.append(del_sp)
     edit_drawer.append(hdr)
@@ -2769,7 +2798,7 @@ def _build_player(song):
     edit_scroll.set_overlay_scrolling(True)
     edit_scroll.set_kinetic_scrolling(False)
     edit_scroll.set_propagate_natural_height(True)
-    edit_scroll.set_max_content_height(210)
+    edit_scroll.set_max_content_height(460)
     edit_rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     edit_rows_box.set_margin_end(12)
     edit_scroll.set_child(edit_rows_box)
@@ -2779,7 +2808,6 @@ def _build_player(song):
     add_btn.add_css_class("edit-add")
     add_btn.set_focusable(False)
     add_btn.set_focus_on_click(False)
-    add_btn.set_tooltip_text("Add scene switch")
     add_btn.connect("clicked", lambda _b: _on_add_marker())
     edit_drawer.append(add_btn)
     panel.append(edit_drawer)
@@ -2801,8 +2829,7 @@ def _build_player(song):
     a_minus.add_css_class("loop-nudge")
     a_minus.set_focusable(False)
     a_minus.set_focus_on_click(False)
-    a_minus.set_tooltip_text("-0.25s (hold to repeat)")
-    _attach_hold_repeat(a_minus, lambda: _nudge_loop_a(-LOOP_NUDGE))
+    _attach_hold_repeat(a_minus, lambda: _nudge_loop_a(-LOOP_NUDGE), active_check=lambda: _ui["loop_open"])
     row_a.append(a_minus)
 
     entry_a = Gtk.Entry()
@@ -2843,8 +2870,7 @@ def _build_player(song):
     a_plus.add_css_class("loop-nudge")
     a_plus.set_focusable(False)
     a_plus.set_focus_on_click(False)
-    a_plus.set_tooltip_text("+0.25s (hold to repeat)")
-    _attach_hold_repeat(a_plus, lambda: _nudge_loop_a(LOOP_NUDGE))
+    _attach_hold_repeat(a_plus, lambda: _nudge_loop_a(LOOP_NUDGE), active_check=lambda: _ui["loop_open"])
     row_a.append(a_plus)
     col_a.append(row_a)
     ab_bar.append(col_a)
@@ -2865,8 +2891,7 @@ def _build_player(song):
     b_minus.add_css_class("loop-nudge")
     b_minus.set_focusable(False)
     b_minus.set_focus_on_click(False)
-    b_minus.set_tooltip_text("-0.25s (hold to repeat)")
-    _attach_hold_repeat(b_minus, lambda: _nudge_loop_b(-LOOP_NUDGE))
+    _attach_hold_repeat(b_minus, lambda: _nudge_loop_b(-LOOP_NUDGE), active_check=lambda: _ui["loop_open"])
     row_b.append(b_minus)
 
     entry_b = Gtk.Entry()
@@ -2907,8 +2932,7 @@ def _build_player(song):
     b_plus.add_css_class("loop-nudge")
     b_plus.set_focusable(False)
     b_plus.set_focus_on_click(False)
-    b_plus.set_tooltip_text("+0.25s (hold to repeat)")
-    _attach_hold_repeat(b_plus, lambda: _nudge_loop_b(LOOP_NUDGE))
+    _attach_hold_repeat(b_plus, lambda: _nudge_loop_b(LOOP_NUDGE), active_check=lambda: _ui["loop_open"])
     row_b.append(b_plus)
     col_b.append(row_b)
     ab_bar.append(col_b)
@@ -2946,7 +2970,7 @@ def _build_player(song):
     loop_scroll.set_overlay_scrolling(True)
     loop_scroll.set_kinetic_scrolling(False)
     loop_scroll.set_propagate_natural_height(True)
-    loop_scroll.set_max_content_height(185)
+    loop_scroll.set_max_content_height(510)
     loop_rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
     loop_rows_box.set_margin_end(12)
     loop_scroll.set_child(loop_rows_box)
