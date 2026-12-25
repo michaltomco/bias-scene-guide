@@ -7,10 +7,11 @@ A floating GTK4 Wayland (`gtk4-layer-shell`) play-along song player and hands-fr
 - **Preset-agnostic song timelines**: Songs and scene-switch markers live in `songs.json` and link to one or more BIAS FX 2 preset UUIDs via `preset_links`, so multiple tones for the same track share one timeline and audio stems.
 - **Live window tracking & docking**: Tracks the BIAS FX 2 window over Hyprland's IPC socket, reads the active preset title via `grim` + `tesseract` OCR, and dynamically docks left or right without stealing focus.
 - **Instant stem switching**: Seamlessly switches between `Full`, `No Bass`, and `Bass` tracks during playback using `mpv` IPC.
-- **Interactive Cairo timeline**: Color-coded scene segments with continuous coverage from `0:00` and clickable numbered badges for jumping straight to any section.
+- **Interactive Cairo timeline**: Compact bar with color-coded scene segments from `0:00` and click/drag scrubbing.
+- **Inline timeline editor**: Pencil button in the bottom-right control bar (next to Auto-switch) opens a collapsible list of scene switches (order number, scene `1`–`4` picker, editable `M:SS` timestamp, delete `×`, and `+ Add`) that saves directly to `songs.json`.
 - **Compact bottom control bar**:
   - Clickable **Volume** button opening a collapsible slider drawer (starts at 50% on launch; right-click to mute, scroll wheel to adjust ±5%).
-  - **Prev / Play-Pause / Next** transport buttons (`|◀` / `▶` / `▶|`) jumping between scene-switch moments.
+  - **Prev / Seek back / Play-Pause / Seek forward / Next** transport buttons (`|◀` / `◀◀` / `▶` / `▶▶` / `▶|`) jumping between scene-switch moments or seeking ±5s.
   - **Auto-switch** toggle sending ALSA MIDI CC messages via `aseqsend` (`Midi Through:0`) at timeline markers while coexisting with a hardware footswitch.
 - **BIAS FX 2-matched styling**: Charcoal surfaces (`#191919` / `#222222` / `#161616` / `#2c2c2c`), `#b0b0b0` resting vector icons, and `#ea9e24` active accents.
 
@@ -25,7 +26,7 @@ A floating GTK4 Wayland (`gtk4-layer-shell`) play-along song player and hands-fr
 | `Alt+H` / `Alt+L` (or `Alt+Left` / `Alt+Right`) | Cycle `Full` / `No Bass` / `Bass` stem |
 | `M` | Mute / unmute |
 | `Alt+M` | Toggle auto scene switching |
-| `Esc` | Close volume drawer |
+| `Esc` | Close timeline editor / volume drawer |
 
 ## Requirements
 
