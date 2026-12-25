@@ -6,11 +6,16 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parent
+if str(REPO_DIR) not in sys.path:
+    sys.path.insert(0, str(REPO_DIR))
+
+import song_store
 DATA_DIR = REPO_DIR / "data"
 PRESETS_OUT = DATA_DIR / "presets"
 BIAS_DIR = Path.home() / "Games/bias-fx2/drive_c/users/steamuser/Documents/PositiveGrid/BIAS_FX2"
@@ -198,11 +203,89 @@ def cmd_restore() -> int:
     return 0
 
 
+def _bias_running() -> bool:
+    try:
+        res = subprocess.run(
+            ["pgrep", "-fi", r"BIAS FX 2_x64\.exe"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return res.returncode == 0
+    except OSError:
+        return False
+
+
+def cmd_sync_midi(write_live: bool = False, force: bool = False) -> int:
+    bank_file = GLOBAL_PRESETS / "bank.json"
+    if not bank_file.exists():
+        print(f"Missing {bank_file}", file=sys.stderr)
+        return 1
+    raw_banks = json.loads(bank_file.read_bytes())
+    target_banks = [
+        b
+        for b in (raw_banks.get("LiveBanks") or [])
+        if not b.get("is_factory") and song_store.ai_bank_instrument(b.get("bank_name", "")) is not None
+    ]
+    if not target_banks:
+        print("No AI Bass / AI Guitar banks found in bank.json", file=sys.stderr)
+        return 1
+
+    bank_presets: list[tuple[str, str]] = []
+    for bank in target_banks:
+        bf = bank.get("bank_folder")
+        if not bf:
+            continue
+        pf = GLOBAL_PRESETS / bf / "preset.json"
+        if not pf.is_file():
+            continue
+        raw_presets = json.loads(pf.read_bytes())
+        for p in raw_presets.get("LivePresets") or []:
+            puuid = p.get("preset_uuid")
+            if puuid:
+                bank_presets.append((str(bf), str(puuid)))
+
+    midi_repo = DATA_DIR / "midi.json"
+    midi_live = BIAS_DIR / "midi.json"
+    src_path = midi_repo if midi_repo.exists() else midi_live
+    raw_midi = json.loads(src_path.read_bytes()) if src_path.exists() else {}
+    updated = song_store.build_midi_program_changes(raw_midi, bank_presets)
+    _write_json(midi_repo, updated)
+    pc_count = len(song_store.parse_midi_program_changes(updated))
+    print(f"Updated {midi_repo} with {pc_count} program_change preset mappings across {len(target_banks)} AI bank(s).")
+
+    if write_live:
+        if _bias_running() and not force:
+            print(
+                "BIAS FX 2 is currently running; refusing to overwrite live midi.json without --force. "
+                "Close BIAS FX 2 first, then re-run `./sync-data sync-midi --live`.",
+                file=sys.stderr,
+            )
+            return 1
+        if midi_live.exists():
+            bak = midi_live.with_name(f"midi.json.bak.{_timestamp()}")
+            shutil.copy2(midi_live, bak)
+            print(f"Backed up existing midi.json -> {bak}")
+        _write_json(midi_live, updated)
+        print(f"Updated live {midi_live} -> relaunch BIAS FX 2 to activate MIDI preset switching.")
+    return 0
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or argv[1] not in ("export", "restore"):
-        print(f"Usage: {Path(argv[0]).name} <export|restore>", file=sys.stderr)
+    if len(argv) < 2 or argv[1] not in ("export", "restore", "sync-midi"):
+        print(f"Usage: {Path(argv[0]).name} <export|restore|sync-midi [--live] [--force]>", file=sys.stderr)
         return 2
-    return cmd_export() if argv[1] == "export" else cmd_restore()
+    cmd = argv[1]
+    if cmd == "export":
+        return cmd_export()
+    if cmd == "restore":
+        return cmd_restore()
+    flags = set(argv[2:])
+    unknown = flags - {"--live", "--force"}
+    if unknown:
+        print(f"Unknown flag(s): {sorted(unknown)}", file=sys.stderr)
+        return 2
+    return cmd_sync_midi(write_live="--live" in flags, force="--force" in flags)
 
 
 if __name__ == "__main__":

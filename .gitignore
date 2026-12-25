@@ -11,3 +11,8 @@ state.json
 thumbnail.png
 .jwt_token
 .license
+*.gp
+*.gp3
+*.gp4
+*.gp5
+*.gpx

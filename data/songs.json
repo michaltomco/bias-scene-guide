@@ -4,7 +4,8 @@
     "FC35ED71-B2FA-4074-B12A-32147784F8D2": "pneuma",
     "B99EC6B6-A3EA-405F-83FD-2F754DFDC640": "schism",
     "6B6EE64E-5CBC-4D6B-8DC7-52D5C5A7FC0A": "schism",
-    "2BD4AAE5-142A-4B11-B5B8-0073FA984558": "forty-six-and-2"
+    "2BD4AAE5-142A-4B11-B5B8-0073FA984558": "forty-six-and-2",
+    "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": "pneuma"
   },
   "songs": [
     {
@@ -18,7 +19,13 @@
       "tracks": {
         "full": "pneuma/full.flac",
         "no_bass": "pneuma/no_bass.flac",
-        "bass": "pneuma/bass.flac"
+        "bass": "pneuma/bass.flac",
+        "no_guitar": "pneuma/no_guitar.flac",
+        "guitar": "pneuma/guitar.flac",
+        "no_vocals": "pneuma/no_vocals.flac",
+        "vocals": "pneuma/vocals.flac",
+        "no_drums": "pneuma/no_drums.flac",
+        "drums": "pneuma/drums.flac"
       },
       "timeline": [
         {
@@ -76,7 +83,13 @@
           "scene": 3,
           "label": "Scene 3"
         }
-      ]
+      ],
+      "tabs": {
+        "file": "pneuma/tab.gp5",
+        "songsterr_url": "https://www.songsterr.com/a/wsa/tool-pneuma-bass-tab-s455388",
+        "default_part": 4,
+        "offset": 0.78
+      }
     },
     {
       "slug": "schism",
@@ -88,7 +101,13 @@
       "tracks": {
         "full": "schism/full.flac",
         "no_bass": "schism/no_bass.flac",
-        "bass": "schism/bass.flac"
+        "bass": "schism/bass.flac",
+        "no_guitar": "schism/no_guitar.flac",
+        "guitar": "schism/guitar.flac",
+        "no_vocals": "schism/no_vocals.flac",
+        "vocals": "schism/vocals.flac",
+        "no_drums": "schism/no_drums.flac",
+        "drums": "schism/drums.flac"
       },
       "timeline": [
         {
@@ -124,9 +143,58 @@
       "tracks": {
         "full": "forty-six-and-2/full.flac",
         "no_bass": "forty-six-and-2/no_bass.flac",
-        "bass": "forty-six-and-2/bass.flac"
+        "bass": "forty-six-and-2/bass.flac",
+        "no_guitar": "forty-six-and-2/no_guitar.flac",
+        "guitar": "forty-six-and-2/guitar.flac",
+        "no_vocals": "forty-six-and-2/no_vocals.flac",
+        "vocals": "forty-six-and-2/vocals.flac",
+        "no_drums": "forty-six-and-2/no_drums.flac",
+        "drums": "forty-six-and-2/drums.flac"
       },
       "timeline": []
+    },
+    {
+      "slug": "my-medicine",
+      "title": "The Pretty Reckless - My Medicine",
+      "match": [
+        "the pretty reckless - my medicine"
+      ],
+      "duration": 209.93,
+      "tracks": {
+        "full": "my-medicine/full.flac",
+        "no_bass": "my-medicine/no_bass.flac",
+        "bass": "my-medicine/bass.flac",
+        "no_guitar": "my-medicine/no_guitar.flac",
+        "guitar": "my-medicine/guitar.flac",
+        "no_vocals": "my-medicine/no_vocals.flac",
+        "vocals": "my-medicine/vocals.flac",
+        "no_drums": "my-medicine/no_drums.flac",
+        "drums": "my-medicine/drums.flac"
+      },
+      "timelines": {
+        "bass": [],
+        "guitar": []
+      },
+      "tabs": {
+        "file": "my-medicine/tab.gp5",
+        "default_part": 3,
+        "sync_anchors": [
+          {
+            "bar": 1,
+            "pass": 1,
+            "time": 12.63
+          },
+          {
+            "bar": 53,
+            "pass": 1,
+            "time": 179.03
+          }
+        ]
+      }
     }
-  ]
+  ],
+  "preset_tab_parts": {
+    "790E55C9-A89E-4C0B-A282-81770A332A9B": 4,
+    "BF78FB8C-29F4-4BE1-99D0-77E52AEC4264": 3
+  }
 }
