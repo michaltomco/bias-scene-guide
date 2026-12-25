@@ -8,11 +8,12 @@ A floating GTK4 Wayland (`gtk4-layer-shell`) play-along song player and hands-fr
 - **Live window tracking & docking**: Tracks the BIAS FX 2 window over Hyprland's IPC socket, reads the active preset title via `grim` + `tesseract` OCR, and dynamically docks left or right without stealing focus.
 - **Instant stem switching**: Seamlessly switches between `Full`, `No Bass`, and `Bass` tracks during playback using `mpv` IPC.
 - **Interactive Cairo timeline**: Compact bar with color-coded scene segments from `0:00` and click/drag scrubbing.
-- **Inline timeline editor**: Pencil button in the bottom-right control bar (next to Auto-switch) opens a collapsible list of scene switches (order number, scene `1`–`4` picker, editable `M:SS` timestamp, delete `×`, and `+ Add`) that saves directly to `songs.json`.
+- **Inline timeline editor**: Pencil button in the bottom-right control bar (next to Auto-switch) opens a collapsible list of scene switches (order number, scene `1`–`4` picker, editable `M:SS` timestamp, delete `×`, and `+`) that saves directly to `songs.json`.
 - **Compact bottom control bar**:
   - Clickable **Volume** button opening a collapsible slider drawer (starts at 50% on launch; right-click to mute, scroll wheel to adjust ±5%).
+  - **Range Loop** button (circular arrows next to Volume) loops the whole song while the menu is open; adjust custom `START` / `END` timestamps (`M:SS.cc` with `±0.25s` nudge buttons) or use the single range button on each `start – end` milestone row (`[` sets start, clicking the same row turns it into `□` to loop only that scene, clicking another row sets `]` end; clicking `□` or `[` with end clears selection, clicking `]` removes only end). Clicking the Loop button again (or `Esc`) closes the menu and stops all looping.
   - **Prev / Seek back / Play-Pause / Seek forward / Next** transport buttons (`|◀` / `◀◀` / `▶` / `▶▶` / `▶|`) jumping between scene-switch moments or seeking ±5s.
-  - **Auto-switch** toggle sending ALSA MIDI CC messages via `aseqsend` (`Midi Through:0`) at timeline markers while coexisting with a hardware footswitch.
+  - **Auto-switch** toggle (lightning bolt) sending ALSA MIDI CC messages via `aseqsend` (`Midi Through:0`) at timeline markers while coexisting with a hardware footswitch.
 - **BIAS FX 2-matched styling**: Charcoal surfaces (`#191919` / `#222222` / `#161616` / `#2c2c2c`), `#b0b0b0` resting vector icons, and `#ea9e24` active accents.
 
 ## Keyboard Shortcuts (while hovered)
@@ -26,7 +27,7 @@ A floating GTK4 Wayland (`gtk4-layer-shell`) play-along song player and hands-fr
 | `Alt+H` / `Alt+L` (or `Alt+Left` / `Alt+Right`) | Cycle `Full` / `No Bass` / `Bass` stem |
 | `M` | Mute / unmute |
 | `Alt+M` | Toggle auto scene switching |
-| `Esc` | Close timeline editor / volume drawer |
+| `Esc` | Close active drawer (editor / loop / volume) |
 
 ## Requirements
 

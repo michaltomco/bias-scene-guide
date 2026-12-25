@@ -65,6 +65,13 @@ def fmt_time(sec):
     return f"{s // 60}:{s % 60:02d}"
 
 
+def fmt_time_cs(sec):
+    cs = max(0, int(round(float(sec) * 100.0)))
+    mins, rem = divmod(cs, 6000)
+    secs, frac = divmod(rem, 100)
+    return f"{mins}:{secs:02d}.{frac:02d}"
+
+
 def parse_time(text, max_dur=0.0):
     s = str(text or "").strip()
     if not s:
@@ -321,6 +328,9 @@ class MpvPlayer:
         self._ready = False
         self._seek_inflight = 0
         self._seek_seq = 0
+        self._loop_a = None
+        self._loop_b = None
+        self._loop_file = False
 
     def _alive(self):
         return self._proc is not None and self._proc.poll() is None
@@ -401,6 +411,9 @@ class MpvPlayer:
             self._playing = False
             self._pos = 0.0
             self._duration = float(fallback_duration or 0.0)
+            self._loop_a = None
+            self._loop_b = None
+            self._loop_file = False
             if self._mode not in tracks:
                 self._mode = "full" if "full" in tracks else next(iter(tracks))
             target_vol = self._volume
@@ -413,6 +426,9 @@ class MpvPlayer:
                 if gen != self._gen:
                     return
             self._ipc("set_property", "pause", True)
+            self._ipc("set_property", "ab-loop-a", "no")
+            self._ipc("set_property", "ab-loop-b", "no")
+            self._ipc("set_property", "loop-file", "no")
             self._ipc("set_property", "volume", target_vol)
             self._ipc("set_property", "mute", target_mute)
             full_path = tracks.get("full") or next(iter(tracks.values()))
@@ -468,17 +484,89 @@ class MpvPlayer:
             if not self._ready:
                 return
             want_play = not self._playing
-            at_end = self._duration > 1.0 and self._pos >= self._duration - 0.5
+            seek_to = None
+            if want_play:
+                if self._loop_a is not None and self._loop_b is not None:
+                    if self._pos < self._loop_a - 0.25 or self._pos >= self._loop_b - 0.15:
+                        seek_to = self._loop_a
+                        self._pos = seek_to
+                elif self._duration > 1.0 and self._pos >= self._duration - 0.5:
+                    seek_to = 0.0
+                    self._pos = 0.0
             self._playing = want_play
-            if want_play and at_end:
-                self._pos = 0.0
 
         def _do():
-            if want_play and at_end:
-                self._ipc("seek", 0.0, "absolute", "exact")
+            if seek_to is not None:
+                self._ipc("seek", seek_to, "absolute", "exact")
             self._ipc("set_property", "pause", not want_play)
 
         threading.Thread(target=_do, daemon=True).start()
+
+    def set_file_loop(self, enabled):
+        flag = bool(enabled)
+        with self._lock:
+            self._loop_file = flag
+        if self._alive():
+            val = "inf" if flag else "no"
+            threading.Thread(
+                target=lambda: self._ipc("set_property", "loop-file", val),
+                daemon=True,
+            ).start()
+
+    def set_ab_loop(self, start, end, autoplay=True, seek=True):
+        with self._lock:
+            a = max(0.0, float(start))
+            b = float(end)
+            if self._duration > 0.0:
+                b = min(b, max(a + 0.1, self._duration - 0.15))
+            self._loop_a = a
+            self._loop_b = b
+            self._loop_file = False
+            if seek:
+                self._pos = a
+            if autoplay:
+                self._playing = True
+            ready = self._ready
+            self._seek_seq += 1
+            seq = self._seek_seq
+            if ready and seek:
+                self._seek_inflight += 1
+        if ready:
+            def _do_loop():
+                try:
+                    with self._lock:
+                        if seq != self._seek_seq:
+                            return
+                    self._ipc("set_property", "loop-file", "no")
+                    self._ipc("set_property", "ab-loop-a", "no")
+                    self._ipc("set_property", "ab-loop-b", "no")
+                    if seek:
+                        self._ipc("seek", a, "absolute", "exact")
+                    self._ipc("set_property", "ab-loop-a", a)
+                    self._ipc("set_property", "ab-loop-b", b)
+                    self._ipc("set_property", "ab-loop-count", "inf")
+                    if autoplay:
+                        self._ipc("set_property", "pause", False)
+                finally:
+                    if seek:
+                        with self._lock:
+                            self._seek_inflight = max(0, self._seek_inflight - 1)
+
+            threading.Thread(target=_do_loop, daemon=True).start()
+
+    def clear_ab_loop(self, keep_file_loop=False):
+        keep = bool(keep_file_loop)
+        with self._lock:
+            self._loop_a = None
+            self._loop_b = None
+            self._loop_file = keep
+        if self._alive():
+            def _do_clear():
+                self._ipc("set_property", "ab-loop-a", "no")
+                self._ipc("set_property", "ab-loop-b", "no")
+                self._ipc("set_property", "loop-file", "inf" if keep else "no")
+
+            threading.Thread(target=_do_clear, daemon=True).start()
 
     def seek(self, sec):
         with self._lock:
@@ -541,7 +629,18 @@ class MpvPlayer:
             if pause_r and pause_r.get("error") == "success" and pause_r.get("data") is not None:
                 self._playing = not bool(pause_r["data"])
             if eof_r and eof_r.get("error") == "success" and bool(eof_r.get("data")):
-                self._playing = False
+                if self._loop_a is not None and self._playing:
+                    loop_a = self._loop_a
+                    self._pos = loop_a
+                    threading.Thread(
+                        target=lambda a=loop_a: (
+                            self._ipc("seek", a, "absolute", "exact"),
+                            self._ipc("set_property", "pause", False),
+                        ),
+                        daemon=True,
+                    ).start()
+                else:
+                    self._playing = False
             return (self._playing, self._pos, self._duration, self._mode)
 
     def stop_and_close(self):
@@ -834,7 +933,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .edit-time selection { background-color: #ea9e24; color: #141414; }
 .edit-del { background: transparent; color: #888888; border-radius: 6px; font-size: 13px; font-weight: bold; min-width: 24px; min-height: 24px; padding: 0; }
 .edit-del:hover { background: rgba(235, 87, 82, 0.22); color: #eb5752; }
-.edit-add { background: #2c2c2c; color: #d8d8d8; border-radius: 6px; font-size: 12px; font-weight: bold; min-height: 26px; padding: 0 10px; }
+.edit-add { background: #2c2c2c; color: #b0b0b0; border-radius: 6px; font-size: 15px; font-weight: bold; min-height: 26px; padding: 0 10px; }
 .edit-add:hover { background: #383838; color: #efefef; }
 .edit-empty { font: 12px sans-serif; color: #6e6e6e; padding: 6px 0; }
 .edit-scroll scrollbar,
@@ -849,6 +948,27 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .edit-scroll scrollbar slider:active { background: #ea9e24; }
 .edit-scroll overshoot,
 .edit-scroll undershoot { background: none; border: none; box-shadow: none; }
+.loop-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 8px; min-width: 28px; min-height: 30px; padding: 0; }
+.loop-btn:hover { background: #383838; color: #efefef; }
+.loop-btn.loop-on { background: #ea9e24; color: #141414; }
+.loop-btn.loop-on:hover { background: #f0ab3a; color: #141414; }
+.loop-drawer { background: #161616; border-radius: 8px; padding: 8px 10px; }
+.loop-ab-lbl { font: 700 10px sans-serif; color: #888888; }
+.loop-dash { font: 600 12px monospace; color: #6e6e6e; }
+.loop-nudge { background: #2c2c2c; color: #b0b0b0; border-radius: 5px; font-size: 13px; font-weight: bold; min-width: 22px; min-height: 24px; padding: 0; }
+.loop-nudge:hover { background: #383838; color: #efefef; }
+.loop-row-box { background: #222222; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; }
+.loop-row-box.in-loop { background: rgba(234, 158, 36, 0.10); border-color: rgba(234, 158, 36, 0.35); }
+.loop-ab-btn { background: #2c2c2c; color: #b0b0b0; border-radius: 5px; font-size: 11px; font-weight: bold; min-width: 26px; min-height: 22px; padding: 0; }
+.loop-ab-btn:hover { background: #383838; color: #efefef; }
+.loop-ab-btn.ab-on { background: #ea9e24; color: #141414; }
+.loop-ab-btn.ab-on:hover { background: #f0ab3a; color: #141414; }
+.loop-badge { border-radius: 4px; font-size: 11px; font-weight: bold; min-width: 22px; min-height: 20px; padding: 0 4px; }
+.loop-badge.sc-on-1 { background: #eb9e24; color: #141414; }
+.loop-badge.sc-on-2 { background: #e07557; color: #141414; }
+.loop-badge.sc-on-3 { background: #5cbdb8; color: #141414; }
+.loop-badge.sc-on-4 { background: #eb5752; color: #141414; }
+.loop-range { font: 600 12px monospace; color: #efefef; }
 """)
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 800)
 
@@ -857,7 +977,7 @@ loop = GLib.MainLoop()
 _ui = {
     "layout": None,
     "pos": None,
-    "size": (342, 220),
+    "size": (368, 200),
     "preset_uuid": "",
     "song": None,
     "play_btn": None,
@@ -874,6 +994,18 @@ _ui = {
     "vol_open": False,
     "vol_dragging": False,
     "vol_hide_timer": None,
+    "nudge_timer": None,
+    "loop_btn": None,
+    "loop_icon": None,
+    "loop_drawer": None,
+    "loop_rows_box": None,
+    "loop_sgs": None,
+    "loop_a_entry": None,
+    "loop_b_entry": None,
+    "loop_start_idx": None,
+    "loop_end_idx": None,
+    "loop_open": False,
+    "loop_range": None,
     "auto_btn": None,
     "auto_icon": None,
     "edit_btn": None,
@@ -900,6 +1032,7 @@ BAR_Y = 5.5
 BAR_H = 11.0
 SEEK_STEP = 5.0
 VOL_STEP = 5.0
+LOOP_NUDGE = 0.25
 MODE_ORDER = ("full", "no_bass", "bass")
 
 
@@ -919,6 +1052,45 @@ def _cancel_vol_hide_timer():
         _ui["vol_hide_timer"] = None
 
 
+def _stop_nudge_repeat():
+    tid = _ui["nudge_timer"]
+    if tid is not None:
+        GLib.source_remove(tid)
+        _ui["nudge_timer"] = None
+
+
+def _attach_hold_repeat(btn, callback, delay_ms=350, interval_ms=80):
+    gest = Gtk.GestureClick()
+    gest.set_button(1)
+    gest.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+
+    def _on_press(*_a):
+        _stop_nudge_repeat()
+        callback()
+
+        def _repeat():
+            if not _ui["loop_open"] or not _ui["song"]:
+                _ui["nudge_timer"] = None
+                return False
+            callback()
+            return True
+
+        def _start_repeat():
+            if not _ui["loop_open"] or not _ui["song"]:
+                _ui["nudge_timer"] = None
+                return False
+            callback()
+            _ui["nudge_timer"] = GLib.timeout_add(interval_ms, _repeat)
+            return False
+
+        _ui["nudge_timer"] = GLib.timeout_add(delay_ms, _start_repeat)
+
+    gest.connect("pressed", _on_press)
+    gest.connect("released", lambda *_a: _stop_nudge_repeat())
+    gest.connect("cancel", lambda *_a: _stop_nudge_repeat())
+    btn.add_controller(gest)
+
+
 def _is_descendant(widget, ancestor):
     if widget is None or ancestor is None:
         return False
@@ -933,8 +1105,11 @@ def _is_descendant(widget, ancestor):
 def _set_vol_open(open_state):
     _cancel_vol_hide_timer()
     open_state = bool(open_state)
-    if open_state and _ui["edit_open"]:
-        _set_edit_open(False)
+    if open_state:
+        if _ui["edit_open"]:
+            _set_edit_open(False)
+        if _ui["loop_open"]:
+            _set_loop_open(False)
     _ui["vol_open"] = open_state
     drawer = _ui["vol_drawer"]
     if drawer is not None:
@@ -954,6 +1129,8 @@ def _set_edit_open(open_state):
     open_state = bool(open_state)
     if open_state:
         _set_vol_open(False)
+        if _ui["loop_open"]:
+            _set_loop_open(False)
         _rebuild_edit_rows()
     else:
         if isinstance(win.get_focus(), Gtk.Editable):
@@ -973,8 +1150,50 @@ def _set_edit_open(open_state):
     win.queue_resize()
 
 
+def _refresh_loop_btn():
+    loop_btn = _ui["loop_btn"]
+    active = _ui["loop_open"] or _ui["loop_range"] is not None
+    if loop_btn is not None:
+        if active:
+            loop_btn.add_css_class("loop-on")
+        else:
+            loop_btn.remove_css_class("loop-on")
+    if _ui["loop_icon"] is not None:
+        _ui["loop_icon"].queue_draw()
+
+
+def _set_loop_open(open_state):
+    open_state = bool(open_state)
+    if open_state:
+        _set_vol_open(False)
+        if _ui["edit_open"]:
+            _set_edit_open(False)
+        _ui["loop_open"] = True
+        _update_loop_entries()
+        _rebuild_loop_rows()
+        if _ui["loop_range"] is None:
+            player.set_file_loop(True)
+    else:
+        _stop_nudge_repeat()
+        _ui["loop_open"] = False
+        if isinstance(win.get_focus(), Gtk.Editable):
+            win.set_focus(None)
+        _ui["loop_start_idx"] = None
+        _ui["loop_end_idx"] = None
+        _ui["loop_range"] = None
+        player.clear_ab_loop(keep_file_loop=False)
+        _update_loop_entries()
+        _refresh_player_widgets()
+    drawer = _ui["loop_drawer"]
+    if drawer is not None:
+        drawer.set_visible(open_state)
+    _refresh_loop_btn()
+    win.queue_resize()
+
+
 def _set_visible(visible):
     if not visible:
+        _stop_nudge_repeat()
         _set_vol_open(False)
         _set_edit_open(False)
         _set_kbd_focus(False)
@@ -1107,6 +1326,43 @@ def _draw_vol_icon(_area, cr, w, h):
 def _draw_auto_icon(_area, cr, w, h):
     on = bool(_ui["auto_switch"])
     col = (0.08, 0.08, 0.08, 1.0) if on else (0.69, 0.69, 0.69, 1.0)
+    ox = (w - 18.0) / 2.0
+    oy = (h - 16.0) / 2.0
+    cr.set_source_rgba(*col)
+    cr.set_line_join(1)
+    cr.set_line_width(0.7)
+    cr.move_to(ox + 10.4, oy + 1.3)
+    cr.line_to(ox + 4.1, oy + 9.0)
+    cr.line_to(ox + 8.6, oy + 9.0)
+    cr.line_to(ox + 7.5, oy + 14.7)
+    cr.line_to(ox + 13.9, oy + 7.0)
+    cr.line_to(ox + 9.4, oy + 7.0)
+    cr.close_path()
+    cr.fill_preserve()
+    cr.stroke()
+
+
+def _draw_edit_icon(_area, cr, w, h):
+    col = (0.08, 0.08, 0.08, 1.0) if _ui["edit_open"] else (0.69, 0.69, 0.69, 1.0)
+    cr.save()
+    cr.translate(w / 2.0, h / 2.0)
+    cr.rotate(-math.pi / 4.0)
+    cr.set_source_rgba(*col)
+    cr.set_line_cap(1)
+    cr.set_line_join(1)
+    rounded_rect(cr, -3.4, -1.9, 8.6, 3.8, 0.8)
+    cr.fill()
+    cr.move_to(-3.8, -1.8)
+    cr.line_to(-6.6, 0.0)
+    cr.line_to(-3.8, 1.8)
+    cr.close_path()
+    cr.fill()
+    cr.restore()
+
+
+def _draw_loop_icon(_area, cr, w, h):
+    active = _ui["loop_open"] or _ui["loop_range"] is not None
+    col = (0.08, 0.08, 0.08, 1.0) if active else (0.69, 0.69, 0.69, 1.0)
     cx, cy = w / 2.0, h / 2.0
     r = 5.2
     cr.set_source_rgba(*col)
@@ -1136,22 +1392,368 @@ def _draw_auto_icon(_area, cr, w, h):
         cr.fill()
 
 
-def _draw_edit_icon(_area, cr, w, h):
-    col = (0.08, 0.08, 0.08, 1.0) if _ui["edit_open"] else (0.69, 0.69, 0.69, 1.0)
-    cr.save()
-    cr.translate(w / 2.0, h / 2.0)
-    cr.rotate(-math.pi / 4.0)
-    cr.set_source_rgba(*col)
-    cr.set_line_cap(1)
-    cr.set_line_join(1)
-    rounded_rect(cr, -3.4, -1.9, 8.6, 3.8, 0.8)
-    cr.fill()
-    cr.move_to(-3.8, -1.8)
-    cr.line_to(-6.6, 0.0)
-    cr.line_to(-3.8, 1.8)
-    cr.close_path()
-    cr.fill()
-    cr.restore()
+def _make_loop_mark_draw_func(kind):
+    def _draw(_area, cr, w, h):
+        cx, cy = w / 2.0, h / 2.0
+        cr.set_line_cap(1)
+        cr.set_line_join(1)
+        if kind == "start":
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0)
+            cr.set_line_width(2.0)
+            cr.move_to(cx + 2.4, cy - 4.4)
+            cr.line_to(cx - 1.8, cy - 4.4)
+            cr.line_to(cx - 1.8, cy + 4.4)
+            cr.line_to(cx + 2.4, cy + 4.4)
+            cr.stroke()
+        elif kind == "end":
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0)
+            cr.set_line_width(2.0)
+            cr.move_to(cx - 2.4, cy - 4.4)
+            cr.line_to(cx + 1.8, cy - 4.4)
+            cr.line_to(cx + 1.8, cy + 4.4)
+            cr.line_to(cx - 2.4, cy + 4.4)
+            cr.stroke()
+        elif kind == "single":
+            cr.set_source_rgba(0.08, 0.08, 0.08, 1.0)
+            cr.set_line_width(2.0)
+            cr.rectangle(cx - 4.2, cy - 4.2, 8.4, 8.4)
+            cr.stroke()
+        else:
+            cr.set_source_rgba(0.43, 0.43, 0.43, 1.0)
+            cr.set_line_width(1.4)
+            cr.arc(cx, cy, 3.2, 0, 2 * math.pi)
+            cr.stroke()
+    return _draw
+
+
+def _row_span(markers, idx, dur):
+    start_t = float(markers[idx][0])
+    end_t = float(markers[idx + 1][0]) if idx + 1 < len(markers) else float(dur)
+    return (start_t, end_t)
+
+
+def _next_loop_indices(start_idx, end_idx, clicked_idx):
+    if start_idx is None:
+        return (clicked_idx, None, "start")
+    if end_idx is None:
+        if clicked_idx == start_idx:
+            return (start_idx, start_idx, "single")
+        lo, hi = (start_idx, clicked_idx) if clicked_idx > start_idx else (clicked_idx, start_idx)
+        return (lo, hi, "range")
+    if start_idx == end_idx:
+        if clicked_idx == start_idx:
+            return (None, None, "clear")
+        lo, hi = (start_idx, clicked_idx) if clicked_idx > start_idx else (clicked_idx, start_idx)
+        return (lo, hi, "range")
+    if clicked_idx == start_idx:
+        return (None, None, "clear")
+    if clicked_idx == end_idx:
+        return (start_idx, None, "drop_end")
+    if clicked_idx > start_idx:
+        return (start_idx, clicked_idx, "range")
+    return (clicked_idx, end_idx, "range")
+
+
+def _on_toggle_loop_row(idx):
+    song = _ui["song"]
+    if not song:
+        return
+    if isinstance(win.get_focus(), Gtk.Editable):
+        win.set_focus(None)
+    markers = song[4]
+    if idx < 0 or idx >= len(markers):
+        return
+    dur = float(_ui["cur_dur"] or song[2])
+    old_s = _ui["loop_start_idx"]
+    new_s, new_e, action = _next_loop_indices(old_s, _ui["loop_end_idx"], idx)
+    if action == "clear":
+        _reset_loop_full()
+        return
+    _ui["loop_start_idx"] = new_s
+    _ui["loop_end_idx"] = new_e
+    if action in ("start", "drop_end"):
+        a = _row_span(markers, new_s, dur)[0]
+        _apply_loop_range(a, dur, autoplay=_ui["cur_playing"], seek_to_start=(action == "start"))
+    elif action == "single":
+        a, b = _row_span(markers, new_s, dur)
+        _apply_loop_range(a, b, autoplay=_ui["cur_playing"], seek_to_start=True)
+    else:
+        a = _row_span(markers, new_s, dur)[0]
+        b = _row_span(markers, new_e, dur)[1]
+        _apply_loop_range(a, b, autoplay=_ui["cur_playing"], seek_to_start=True)
+
+
+def _is_full_range(a, b, dur):
+    return a <= 0.02 and (dur <= 0.0 or b >= dur - 0.02)
+
+
+def _current_loop_bounds():
+    song = _ui["song"]
+    dur = float(_ui["cur_dur"] or (song[2] if song else 0.0))
+    if _ui["loop_range"] is not None:
+        return _ui["loop_range"]
+    return (0.0, dur)
+
+
+def _update_loop_entries(force=False):
+    a, b = _current_loop_bounds()
+    ea = _ui["loop_a_entry"]
+    eb = _ui["loop_b_entry"]
+    focus = win.get_focus()
+    if ea is not None and (force or not _is_descendant(focus, ea)):
+        ea.set_text(fmt_time_cs(a))
+    if eb is not None and (force or not _is_descendant(focus, eb)):
+        eb.set_text(fmt_time_cs(b))
+
+
+def _apply_loop_range(a, b, autoplay=False, seek_to_start=False, rebuild_rows=True):
+    song = _ui["song"]
+    if not song:
+        return
+    dur = float(_ui["cur_dur"] or song[2])
+    a = float(a)
+    b = float(b)
+    if dur > 0.0:
+        a = max(0.0, min(a, dur))
+        b = max(0.0, min(b, dur))
+    else:
+        a = max(0.0, a)
+        b = max(0.0, b)
+    if b <= a + 0.1:
+        return
+    if _is_full_range(a, b, dur):
+        _ui["loop_range"] = None
+        player.clear_ab_loop(keep_file_loop=_ui["loop_open"])
+        if seek_to_start:
+            _ui["cur_pos"] = a
+            player.seek(a)
+    else:
+        _ui["loop_range"] = (a, b)
+        need_seek = seek_to_start or _ui["cur_pos"] < a - 0.1 or _ui["cur_pos"] >= b - 0.1
+        if need_seek:
+            _ui["cur_pos"] = a
+        if autoplay:
+            _ui["cur_playing"] = True
+        player.set_ab_loop(a, b, autoplay=autoplay, seek=need_seek)
+    _update_loop_entries(force=True)
+    _refresh_loop_btn()
+    _refresh_player_widgets()
+    _maybe_auto_switch(force=True)
+    if rebuild_rows and _ui["loop_open"]:
+        _rebuild_loop_rows()
+
+
+def _reset_loop_full():
+    if isinstance(win.get_focus(), Gtk.Editable):
+        win.set_focus(None)
+    _ui["loop_start_idx"] = None
+    _ui["loop_end_idx"] = None
+    _ui["loop_range"] = None
+    player.clear_ab_loop(keep_file_loop=_ui["loop_open"])
+    _update_loop_entries(force=True)
+    _refresh_loop_btn()
+    _refresh_player_widgets()
+    if _ui["loop_open"]:
+        _rebuild_loop_rows()
+
+
+def _set_loop_a(new_a):
+    song = _ui["song"]
+    if not song:
+        return
+    dur = float(_ui["cur_dur"] or song[2])
+    markers = song[4]
+    _cur_a, cur_b = _current_loop_bounds()
+    new_a = max(0.0, min(float(new_a), dur)) if dur > 0.0 else max(0.0, float(new_a))
+    if new_a >= cur_b - 0.1:
+        nxt = next((float(m[0]) for m in markers if float(m[0]) > new_a + 0.1), dur)
+        cur_b = nxt
+    if new_a >= cur_b - 0.1:
+        return
+    _apply_loop_range(new_a, cur_b, autoplay=_ui["cur_playing"], seek_to_start=True)
+
+
+def _set_loop_b(new_b):
+    song = _ui["song"]
+    if not song:
+        return
+    dur = float(_ui["cur_dur"] or song[2])
+    markers = song[4]
+    cur_a, _cur_b = _current_loop_bounds()
+    new_b = max(0.0, min(float(new_b), dur)) if dur > 0.0 else max(0.0, float(new_b))
+    if new_b <= cur_a + 0.1:
+        prev = 0.0
+        for m in markers:
+            mt = float(m[0])
+            if mt < new_b - 0.1:
+                prev = mt
+            else:
+                break
+        cur_a = prev
+    if new_b <= cur_a + 0.1:
+        return
+    _apply_loop_range(cur_a, new_b, autoplay=_ui["cur_playing"], seek_to_start=False)
+
+
+def _nudge_loop_a(delta):
+    if not _ui["song"]:
+        return
+    if isinstance(win.get_focus(), Gtk.Editable):
+        win.set_focus(None)
+    cur_a, cur_b = _current_loop_bounds()
+    new_a = round(max(0.0, min(cur_a + delta, max(0.0, cur_b - 0.1))), 2)
+    if abs(new_a - cur_a) < 1e-6:
+        return
+    _apply_loop_range(
+        new_a, cur_b,
+        autoplay=_ui["cur_playing"],
+        seek_to_start=True,
+        rebuild_rows=(_ui["loop_start_idx"] is None),
+    )
+
+
+def _nudge_loop_b(delta):
+    song = _ui["song"]
+    if not song:
+        return
+    if isinstance(win.get_focus(), Gtk.Editable):
+        win.set_focus(None)
+    cur_a, cur_b = _current_loop_bounds()
+    dur = float(_ui["cur_dur"] or song[2])
+    max_b = dur if dur > 0.0 else cur_b + max(0.0, delta)
+    new_b = round(max(cur_a + 0.1, min(cur_b + delta, max_b)), 2)
+    if abs(new_b - cur_b) < 1e-6:
+        return
+    _apply_loop_range(
+        cur_a, new_b,
+        autoplay=_ui["cur_playing"],
+        seek_to_start=False,
+        rebuild_rows=(_ui["loop_start_idx"] is None),
+    )
+
+
+def _sync_loop_after_markers():
+    song = _ui["song"]
+    if not song:
+        return
+    dur = float(_ui["cur_dur"] or song[2])
+    n = len(song[4])
+    if _ui["loop_start_idx"] is not None and _ui["loop_start_idx"] >= n:
+        _ui["loop_start_idx"] = None
+        _ui["loop_end_idx"] = None
+    elif _ui["loop_end_idx"] is not None and _ui["loop_end_idx"] >= n:
+        _ui["loop_end_idx"] = None
+    lr = _ui["loop_range"]
+    if lr is not None and dur > 0.0:
+        a = max(0.0, min(lr[0], dur))
+        b = max(0.0, min(lr[1], dur))
+        if b <= a + 0.1 or _is_full_range(a, b, dur):
+            _ui["loop_range"] = None
+            player.clear_ab_loop(keep_file_loop=_ui["loop_open"])
+        elif abs(a - lr[0]) > 1e-3 or abs(b - lr[1]) > 1e-3:
+            _ui["loop_range"] = (a, b)
+            player.set_ab_loop(a, b, autoplay=False, seek=False)
+    _update_loop_entries()
+    _refresh_loop_btn()
+    if _ui["loop_open"]:
+        _rebuild_loop_rows()
+
+
+def _rebuild_loop_rows():
+    rows_box = _ui["loop_rows_box"]
+    song = _ui["song"]
+    if rows_box is None or not song:
+        return False
+    child = rows_box.get_first_child()
+    while child is not None:
+        nxt = child.get_next_sibling()
+        rows_box.remove(child)
+        child = nxt
+
+    markers = list(song[4])
+    dur = float(_ui["cur_dur"] or song[2])
+    if not markers:
+        empty = Gtk.Label(label="No scenes in timeline", xalign=0.5, hexpand=True)
+        empty.add_css_class("edit-empty")
+        rows_box.append(empty)
+        win.queue_resize()
+        return False
+
+    s_idx = _ui["loop_start_idx"]
+    e_idx = _ui["loop_end_idx"]
+    lr = _ui["loop_range"]
+    sgs = _ui["loop_sgs"]
+
+    for row_idx, (t, sc, _lbl) in enumerate(markers):
+        row_start = float(t)
+        row_end = float(markers[row_idx + 1][0]) if row_idx + 1 < len(markers) else dur
+        if s_idx is not None and e_idx is not None:
+            in_loop = s_idx <= row_idx <= e_idx
+        elif s_idx is not None:
+            in_loop = row_idx == s_idx
+        else:
+            in_loop = lr is not None and (row_end > lr[0] + 0.1 and row_start < lr[1] - 0.1)
+
+        row_box = Gtk.Box(spacing=6)
+        row_box.add_css_class("loop-row-box")
+        row_box.set_valign(Gtk.Align.CENTER)
+        if in_loop:
+            row_box.add_css_class("in-loop")
+
+        ord_lbl = Gtk.Label(label=f"{row_idx + 1}.", xalign=1)
+        ord_lbl.add_css_class("edit-ord")
+        ord_lbl.set_size_request(22, -1)
+        if sgs is not None:
+            sgs[0].add_widget(ord_lbl)
+        row_box.append(ord_lbl)
+
+        sc_lbl = Gtk.Label(label=str(sc), xalign=0.5)
+        sc_lbl.add_css_class("loop-badge")
+        sc_lbl.add_css_class(f"sc-on-{sc}")
+        sc_lbl.set_size_request(22, -1)
+        if sgs is not None:
+            sgs[1].add_widget(sc_lbl)
+        row_box.append(sc_lbl)
+
+        rng_lbl = Gtk.Label(label=f"{fmt_time(row_start)} – {fmt_time(row_end)}", xalign=0.5, hexpand=True)
+        rng_lbl.add_css_class("loop-range")
+        row_box.append(rng_lbl)
+
+        if s_idx is not None and s_idx == e_idx and row_idx == s_idx:
+            kind = "single"
+            tip = "Looping this scene (click to clear)"
+        elif row_idx == s_idx:
+            kind = "start"
+            tip = "Click to clear start & end" if e_idx is not None else "Click again to loop only this scene"
+        elif row_idx == e_idx:
+            kind = "end"
+            tip = "Click to remove end"
+        else:
+            kind = "none"
+            tip = "Click to set start" if s_idx is None else "Click to set end"
+
+        sel_btn = Gtk.Button()
+        sel_btn.add_css_class("loop-ab-btn")
+        if kind != "none":
+            sel_btn.add_css_class("ab-on")
+        sel_btn.set_focusable(False)
+        sel_btn.set_focus_on_click(False)
+        sel_btn.set_tooltip_text(tip)
+        if sgs is not None:
+            sgs[2].add_widget(sel_btn)
+        sel_icon = Gtk.DrawingArea()
+        sel_icon.set_content_width(14)
+        sel_icon.set_content_height(14)
+        sel_icon.set_halign(Gtk.Align.CENTER)
+        sel_icon.set_valign(Gtk.Align.CENTER)
+        sel_icon.set_draw_func(_make_loop_mark_draw_func(kind))
+        sel_btn.set_child(sel_icon)
+        sel_btn.connect("clicked", lambda _b, i=row_idx: _on_toggle_loop_row(i))
+        row_box.append(sel_btn)
+        rows_box.append(row_box)
+
+    win.queue_resize()
+    return False
 
 
 def _apply_markers(new_markers, rebuild_rows=True, focus_time=None):
@@ -1165,6 +1767,7 @@ def _apply_markers(new_markers, rebuild_rows=True, focus_time=None):
     auto_btn = _ui["auto_btn"]
     if auto_btn is not None:
         auto_btn.set_visible(bool(saved))
+    _sync_loop_after_markers()
     _refresh_player_widgets()
     if _ui["auto_switch"] and saved:
         _maybe_auto_switch(force=True)
@@ -1381,11 +1984,13 @@ def _position(x, y, width, height, card_w, card_h):
     Layer.set_margin(win, Layer.Edge.TOP, int(round(top)))
 
 
-def _target_scene_at(markers, pos, lead=0.12):
+def _target_scene_at(markers, pos, lead=0.12, max_t=None):
     if not markers:
         return None
     target = None
     for t, sc, _lbl in markers:
+        if max_t is not None and t >= max_t - 0.05:
+            break
         if t <= pos + lead:
             target = (t, sc)
         else:
@@ -1401,7 +2006,8 @@ def _maybe_auto_switch(force=False, on_seek=False):
     slug, _title, _dur, _tracks, markers = _ui["song"]
     if not markers:
         return
-    target = _target_scene_at(markers, _ui["cur_pos"])
+    max_t = _ui["loop_range"][1] if _ui["loop_range"] is not None else None
+    target = _target_scene_at(markers, _ui["cur_pos"], max_t=max_t)
     if target is None:
         return
     key = (slug, target[0], target[1])
@@ -1438,11 +2044,28 @@ def _jump_marker(delta):
         return
     markers = song[4]
     pos = _ui["cur_pos"]
+    lr = _ui["loop_range"]
     if not markers:
         if delta < 0:
-            target = 0.0
+            target = lr[0] if lr is not None else 0.0
         else:
             return
+    elif lr is not None:
+        in_pts = [float(t) for t, _sc, _lbl in markers if lr[0] - 0.05 <= float(t) < lr[1] - 0.1]
+        if delta > 0:
+            nxt = next((t for t in in_pts if t > pos + 0.25), None)
+            if nxt is None:
+                return
+            target = nxt
+        else:
+            grace = 2.0 if _ui["cur_playing"] else 0.5
+            prev = None
+            for t in in_pts:
+                if t < pos - grace:
+                    prev = t
+                else:
+                    break
+            target = prev if prev is not None else lr[0]
     elif delta > 0:
         nxt = next((t for t, _sc, _lbl in markers if t > pos + 0.25), None)
         if nxt is None:
@@ -1537,6 +2160,9 @@ def _on_key_pressed(_ctrl, keyval, _keycode, state):
         if _ui["edit_open"]:
             _set_edit_open(False)
             return True
+        if _ui["loop_open"]:
+            _set_loop_open(False)
+            return True
         if _ui["vol_open"]:
             _set_vol_open(False)
             return True
@@ -1608,9 +2234,17 @@ def _on_win_capture_click(_g, _n_press, x, y):
     if _ui["vol_open"]:
         if not _is_descendant(picked, _ui["vol_btn"]) and not _is_descendant(picked, _ui["vol_drawer"]):
             _set_vol_open(False)
-    if isinstance(win.get_focus(), Gtk.Editable):
-        if not _is_descendant(picked, _ui["edit_drawer"]):
-            win.set_focus(None)
+    focus_w = win.get_focus()
+    if isinstance(focus_w, Gtk.Editable):
+        focus_entry = focus_w.get_parent() if isinstance(focus_w, Gtk.Text) else focus_w
+        if not _is_descendant(picked, focus_entry) and not _is_descendant(picked, focus_w):
+            picked_parent = picked.get_parent() if picked is not None else None
+            is_other_editable = isinstance(picked, Gtk.Editable) or isinstance(picked_parent, Gtk.Entry)
+            if not is_other_editable:
+                if _is_descendant(picked, _ui["edit_drawer"]) or _is_descendant(picked, _ui["loop_drawer"]):
+                    GLib.idle_add(lambda fe=focus_w: (win.set_focus(None) if win.get_focus() is fe else None, False)[1])
+                else:
+                    win.set_focus(None)
 
 
 _win_motion = Gtk.EventControllerMotion()
@@ -1679,6 +2313,16 @@ def _draw_timeline(_area, cr, width, _height):
             cr.set_line_width(1.6)
             cr.move_to(tx, BAR_Y)
             cr.line_to(tx, BAR_Y + BAR_H)
+            cr.stroke()
+
+    lr = _ui["loop_range"]
+    if lr is not None:
+        lx0 = TIMELINE_PAD + (max(0.0, min(lr[0], dur)) / dur) * track_w
+        lx1 = TIMELINE_PAD + (max(0.0, min(lr[1], dur)) / dur) * track_w
+        if lx1 > lx0:
+            rounded_rect(cr, lx0, BAR_Y, max(2.0, lx1 - lx0), BAR_H, BAR_H / 2.0)
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.85)
+            cr.set_line_width(1.5)
             cr.stroke()
 
     hx = _ui["hover_x"]
@@ -1837,6 +2481,9 @@ def _build_player(song):
             return
         _ui["dragging"] = False
         target = _x_to_time(timeline, _ui["drag_start_x"] + off_x)
+        lr = _ui["loop_range"]
+        if lr is not None and (target < lr[0] - 0.5 or target > lr[1] + 0.5):
+            _reset_loop_full()
         _ui["cur_pos"] = target
         player.seek(target)
         _refresh_player_widgets()
@@ -1872,9 +2519,10 @@ def _build_player(song):
     time_tot = label(meta, fmt_time(song_dur), "tcode", xalign=1)
     panel.append(meta)
 
-    # Row 4: Bottom controls ([Vol] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Auto] [Edit])
+    # Row 4: Bottom controls ([Vol] [Loop] | [|◀] [◀◀] [▶] [▶▶] [▶|] | [Auto] [Edit])
     controls = Gtk.Box(spacing=0)
 
+    left_ctrls = Gtk.Box(spacing=4)
     vol_btn = Gtk.Button()
     vol_btn.add_css_class("vol-btn")
     vol_btn.set_focusable(False)
@@ -1899,7 +2547,27 @@ def _build_player(song):
     vol_scroll = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
     vol_scroll.connect("scroll", lambda _c, _dx, dy: (_adjust_volume(-VOL_STEP if dy > 0 else VOL_STEP), True)[1])
     vol_btn.add_controller(vol_scroll)
-    controls.append(vol_btn)
+    left_ctrls.append(vol_btn)
+
+    loop_btn = Gtk.Button()
+    loop_btn.add_css_class("loop-btn")
+    loop_btn.set_focusable(False)
+    loop_btn.set_focus_on_click(False)
+    loop_btn.set_tooltip_text("Toggle section loop")
+    loop_icon = Gtk.DrawingArea()
+    loop_icon.set_content_width(18)
+    loop_icon.set_content_height(16)
+    loop_icon.set_halign(Gtk.Align.CENTER)
+    loop_icon.set_valign(Gtk.Align.CENTER)
+    loop_icon.set_draw_func(_draw_loop_icon)
+    loop_btn.set_child(loop_icon)
+    loop_btn.connect("clicked", lambda _b: _set_loop_open(not _ui["loop_open"]))
+    loop_rclick = Gtk.GestureClick()
+    loop_rclick.set_button(3)
+    loop_rclick.connect("pressed", lambda *_a: _reset_loop_full())
+    loop_btn.add_controller(loop_rclick)
+    left_ctrls.append(loop_btn)
+    controls.append(left_ctrls)
     controls.append(Gtk.Box(hexpand=True))
 
     transport = Gtk.Box(spacing=4)
@@ -2107,13 +2775,183 @@ def _build_player(song):
     edit_scroll.set_child(edit_rows_box)
     edit_drawer.append(edit_scroll)
 
-    add_btn = Gtk.Button(label="+ Add")
+    add_btn = Gtk.Button(label="+")
     add_btn.add_css_class("edit-add")
     add_btn.set_focusable(False)
     add_btn.set_focus_on_click(False)
+    add_btn.set_tooltip_text("Add scene switch")
     add_btn.connect("clicked", lambda _b: _on_add_marker())
     edit_drawer.append(add_btn)
     panel.append(edit_drawer)
+
+    # Row 7: Collapsible custom A-B & milestone loop drawer (hidden by default)
+    loop_drawer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    loop_drawer.add_css_class("loop-drawer")
+    loop_drawer.set_visible(False)
+
+    ab_bar = Gtk.Box(spacing=6)
+
+    col_a = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+    lbl_a = Gtk.Label(label="START", xalign=0.5)
+    lbl_a.add_css_class("loop-ab-lbl")
+    col_a.append(lbl_a)
+    row_a = Gtk.Box(spacing=3)
+
+    a_minus = Gtk.Button(label="−")
+    a_minus.add_css_class("loop-nudge")
+    a_minus.set_focusable(False)
+    a_minus.set_focus_on_click(False)
+    a_minus.set_tooltip_text("-0.25s (hold to repeat)")
+    _attach_hold_repeat(a_minus, lambda: _nudge_loop_a(-LOOP_NUDGE))
+    row_a.append(a_minus)
+
+    entry_a = Gtk.Entry()
+    entry_a.add_css_class("edit-time")
+    entry_a.set_alignment(0.5)
+    entry_a.set_width_chars(7)
+    entry_a.set_max_width_chars(9)
+    entry_a.set_hexpand(True)
+    entry_a.set_text("0:00.00")
+
+    def _commit_loop_a(unfocus=False):
+        if not _ui["loop_open"] or not _ui["song"]:
+            return
+        max_dur = _ui["cur_dur"] or _ui["song"][2]
+        parsed = parse_time(entry_a.get_text(), max_dur)
+        cur_a, _ = _current_loop_bounds()
+        if parsed is None:
+            _update_loop_entries(force=True)
+            if unfocus:
+                win.set_focus(None)
+            return
+        if abs(parsed - cur_a) < 1e-6:
+            entry_a.set_text(fmt_time_cs(cur_a))
+            if unfocus:
+                win.set_focus(None)
+            return
+        if unfocus:
+            win.set_focus(None)
+        _set_loop_a(parsed)
+
+    entry_a.connect("activate", lambda _e: _commit_loop_a(unfocus=True))
+    ea_focus = Gtk.EventControllerFocus()
+    ea_focus.connect("leave", lambda _c: _commit_loop_a(unfocus=False))
+    entry_a.add_controller(ea_focus)
+    row_a.append(entry_a)
+
+    a_plus = Gtk.Button(label="+")
+    a_plus.add_css_class("loop-nudge")
+    a_plus.set_focusable(False)
+    a_plus.set_focus_on_click(False)
+    a_plus.set_tooltip_text("+0.25s (hold to repeat)")
+    _attach_hold_repeat(a_plus, lambda: _nudge_loop_a(LOOP_NUDGE))
+    row_a.append(a_plus)
+    col_a.append(row_a)
+    ab_bar.append(col_a)
+
+    dash_lbl = Gtk.Label(label="–")
+    dash_lbl.add_css_class("loop-dash")
+    dash_lbl.set_valign(Gtk.Align.END)
+    dash_lbl.set_margin_bottom(4)
+    ab_bar.append(dash_lbl)
+
+    col_b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+    lbl_b = Gtk.Label(label="END", xalign=0.5)
+    lbl_b.add_css_class("loop-ab-lbl")
+    col_b.append(lbl_b)
+    row_b = Gtk.Box(spacing=3)
+
+    b_minus = Gtk.Button(label="−")
+    b_minus.add_css_class("loop-nudge")
+    b_minus.set_focusable(False)
+    b_minus.set_focus_on_click(False)
+    b_minus.set_tooltip_text("-0.25s (hold to repeat)")
+    _attach_hold_repeat(b_minus, lambda: _nudge_loop_b(-LOOP_NUDGE))
+    row_b.append(b_minus)
+
+    entry_b = Gtk.Entry()
+    entry_b.add_css_class("edit-time")
+    entry_b.set_alignment(0.5)
+    entry_b.set_width_chars(7)
+    entry_b.set_max_width_chars(9)
+    entry_b.set_hexpand(True)
+    entry_b.set_text(fmt_time_cs(song_dur))
+
+    def _commit_loop_b(unfocus=False):
+        if not _ui["loop_open"] or not _ui["song"]:
+            return
+        max_dur = _ui["cur_dur"] or _ui["song"][2]
+        parsed = parse_time(entry_b.get_text(), max_dur)
+        _, cur_b = _current_loop_bounds()
+        if parsed is None:
+            _update_loop_entries(force=True)
+            if unfocus:
+                win.set_focus(None)
+            return
+        if abs(parsed - cur_b) < 1e-6:
+            entry_b.set_text(fmt_time_cs(cur_b))
+            if unfocus:
+                win.set_focus(None)
+            return
+        if unfocus:
+            win.set_focus(None)
+        _set_loop_b(parsed)
+
+    entry_b.connect("activate", lambda _e: _commit_loop_b(unfocus=True))
+    eb_focus = Gtk.EventControllerFocus()
+    eb_focus.connect("leave", lambda _c: _commit_loop_b(unfocus=False))
+    entry_b.add_controller(eb_focus)
+    row_b.append(entry_b)
+
+    b_plus = Gtk.Button(label="+")
+    b_plus.add_css_class("loop-nudge")
+    b_plus.set_focusable(False)
+    b_plus.set_focus_on_click(False)
+    b_plus.set_tooltip_text("+0.25s (hold to repeat)")
+    _attach_hold_repeat(b_plus, lambda: _nudge_loop_b(LOOP_NUDGE))
+    row_b.append(b_plus)
+    col_b.append(row_b)
+    ab_bar.append(col_b)
+    loop_drawer.append(ab_bar)
+
+    loop_sg_ord = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+    loop_sg_sc = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+    loop_sg_sel = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+
+    loop_hdr = Gtk.Box(spacing=6)
+    loop_hdr.set_margin_start(7)
+    loop_hdr.set_margin_end(19)
+    l_ord_hdr = Gtk.Label(label="#", xalign=1)
+    l_ord_hdr.add_css_class("edit-hdr")
+    l_ord_hdr.set_size_request(22, -1)
+    loop_sg_ord.add_widget(l_ord_hdr)
+    loop_hdr.append(l_ord_hdr)
+    l_sc_hdr = Gtk.Label(label="SCENE", xalign=0.5)
+    l_sc_hdr.add_css_class("edit-hdr")
+    l_sc_hdr.set_size_request(28, -1)
+    loop_sg_sc.add_widget(l_sc_hdr)
+    loop_hdr.append(l_sc_hdr)
+    l_rng_hdr = Gtk.Label(label="RANGE", xalign=0.5, hexpand=True)
+    l_rng_hdr.add_css_class("edit-hdr")
+    loop_hdr.append(l_rng_hdr)
+    l_sel_sp = Gtk.Box()
+    l_sel_sp.set_size_request(26, -1)
+    loop_sg_sel.add_widget(l_sel_sp)
+    loop_hdr.append(l_sel_sp)
+    loop_drawer.append(loop_hdr)
+
+    loop_scroll = Gtk.ScrolledWindow()
+    loop_scroll.add_css_class("edit-scroll")
+    loop_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    loop_scroll.set_overlay_scrolling(True)
+    loop_scroll.set_kinetic_scrolling(False)
+    loop_scroll.set_propagate_natural_height(True)
+    loop_scroll.set_max_content_height(185)
+    loop_rows_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+    loop_rows_box.set_margin_end(12)
+    loop_scroll.set_child(loop_rows_box)
+    loop_drawer.append(loop_scroll)
+    panel.append(loop_drawer)
 
     _ui["play_btn"] = play_btn
     _ui["play_icon"] = play_icon
@@ -2128,6 +2966,17 @@ def _build_player(song):
     _ui["vol_drawer"] = vol_drawer
     _ui["vol_open"] = False
     _ui["vol_dragging"] = False
+    _ui["loop_btn"] = loop_btn
+    _ui["loop_icon"] = loop_icon
+    _ui["loop_drawer"] = loop_drawer
+    _ui["loop_rows_box"] = loop_rows_box
+    _ui["loop_sgs"] = (loop_sg_ord, loop_sg_sc, loop_sg_sel)
+    _ui["loop_a_entry"] = entry_a
+    _ui["loop_b_entry"] = entry_b
+    _ui["loop_start_idx"] = None
+    _ui["loop_end_idx"] = None
+    _ui["loop_open"] = False
+    _ui["loop_range"] = None
     _ui["auto_btn"] = auto_btn
     _ui["auto_icon"] = auto_icon
     _ui["edit_btn"] = edit_btn
@@ -2155,9 +3004,12 @@ def show(preset_uuid, song, x, y, width, height, monitor):
             _ui["auto_last_key"] = None
             if _ui["auto_btn"] is not None:
                 _ui["auto_btn"].set_visible(bool(song[4]))
+            _sync_loop_after_markers()
             _refresh_player_widgets()
             if _ui["edit_open"] and not isinstance(win.get_focus(), Gtk.Editable):
                 _rebuild_edit_rows()
+            if _ui["loop_open"]:
+                _rebuild_loop_rows()
         if _ui["pos"] != pos_key:
             _position(x, y, width, height, *_ui["size"])
             _ui["pos"] = pos_key
@@ -2168,6 +3020,8 @@ def show(preset_uuid, song, x, y, width, height, monitor):
         return
 
     _cancel_vol_hide_timer()
+    _stop_nudge_repeat()
+    player.clear_ab_loop()
     _ui["play_btn"] = None
     _ui["play_icon"] = None
     _ui["mode_btns"] = {}
@@ -2181,6 +3035,17 @@ def show(preset_uuid, song, x, y, width, height, monitor):
     _ui["vol_drawer"] = None
     _ui["vol_open"] = False
     _ui["vol_dragging"] = False
+    _ui["loop_btn"] = None
+    _ui["loop_icon"] = None
+    _ui["loop_drawer"] = None
+    _ui["loop_rows_box"] = None
+    _ui["loop_sgs"] = None
+    _ui["loop_a_entry"] = None
+    _ui["loop_b_entry"] = None
+    _ui["loop_start_idx"] = None
+    _ui["loop_end_idx"] = None
+    _ui["loop_open"] = False
+    _ui["loop_range"] = None
     _ui["auto_btn"] = None
     _ui["auto_icon"] = None
     _ui["edit_btn"] = None
@@ -2197,25 +3062,18 @@ def show(preset_uuid, song, x, y, width, height, monitor):
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
     for side in ["top", "bottom", "start", "end"]:
         getattr(box, "set_margin_" + side)(16)
-    box.set_size_request(310, -1)
+    box.set_size_request(336, -1)
 
-    head = Gtk.Box(spacing=8)
-    box.append(head)
-    song_lbl = label(head, song[1], "song", True)
+    song_lbl = label(box, song[1], "song", True, xalign=0.5)
+    song_lbl.set_justify(Gtk.Justification.CENTER)
     song_lbl.set_wrap(True)
-    song_lbl.set_max_width_chars(22)
-    close = Gtk.Button(label="×")
-    close.set_valign(Gtk.Align.START)
-    close.set_focusable(False)
-    close.set_focus_on_click(False)
-    close.connect("clicked", lambda *_: shutdown())
-    head.append(close)
+    song_lbl.set_max_width_chars(26)
 
     box.append(_build_player(song))
 
     win.set_child(box)
     _, nat_w, _, _ = box.measure(Gtk.Orientation.HORIZONTAL, -1)
-    card_w = max(342, nat_w + 2)
+    card_w = max(368, nat_w + 2)
     _, nat_h, _, _ = box.measure(Gtk.Orientation.VERTICAL, card_w)
     card_h = max(140, nat_h + 2)
     _ui["layout"] = layout_key
