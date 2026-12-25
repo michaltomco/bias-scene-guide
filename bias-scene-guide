@@ -1,0 +1,7 @@
+#!/bin/bash
+export GDK_BACKEND=wayland
+export GSK_RENDERER=cairo
+export LD_PRELOAD=libgtk4-layer-shell.so
+export OMP_THREAD_LIMIT=1
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+exec /usr/bin/python3 "$SCRIPT_DIR/guide.py"
