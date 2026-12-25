@@ -414,6 +414,11 @@ DEFAULT_CARD_W = 1040
 MAX_CARD_W = 1600
 CARD_PAD_X = 32
 WIDTH_PRESETS = (720, 860, 1040, 1260)
+MIN_CARD_H = 420
+DEFAULT_CARD_H = 600
+MAX_CARD_H = 1000
+CARD_CHROME_H = 260
+HEIGHT_PRESETS = (480, 600, 720, 840)
 
 
 def load_prefs():
@@ -421,14 +426,23 @@ def load_prefs():
         if state_file.exists():
             raw = json.loads(state_file.read_bytes())
             cw_raw = raw.get("card_width", DEFAULT_CARD_W)
+            ch_raw = raw.get("card_height", DEFAULT_CARD_H)
             try:
                 cw = max(MIN_CARD_W, min(MAX_CARD_W, int(cw_raw)))
             except (TypeError, ValueError):
                 cw = DEFAULT_CARD_W
-            return {"auto_switch": bool(raw.get("auto_switch", False)), "card_width": cw}
+            try:
+                ch = max(MIN_CARD_H, min(MAX_CARD_H, int(ch_raw)))
+            except (TypeError, ValueError):
+                ch = DEFAULT_CARD_H
+            return {
+                "auto_switch": bool(raw.get("auto_switch", False)),
+                "card_width": cw,
+                "card_height": ch,
+            }
     except (OSError, ValueError, AttributeError):
         pass
-    return {"auto_switch": False, "card_width": DEFAULT_CARD_W}
+    return {"auto_switch": False, "card_width": DEFAULT_CARD_W, "card_height": DEFAULT_CARD_H}
 
 
 def save_prefs():
@@ -436,7 +450,10 @@ def save_prefs():
         state_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = state_file.with_suffix(".tmp.json")
         cw = max(MIN_CARD_W, min(MAX_CARD_W, int(_ui["card_width"])))
-        tmp.write_text(json.dumps({"auto_switch": bool(_ui["auto_switch"]), "card_width": cw}, indent=2) + "\n")
+        ch = max(MIN_CARD_H, min(MAX_CARD_H, int(_ui["card_height"])))
+        tmp.write_text(
+            json.dumps({"auto_switch": bool(_ui["auto_switch"]), "card_width": cw, "card_height": ch}, indent=2) + "\n"
+        )
         tmp.replace(state_file)
     except OSError:
         pass
@@ -925,6 +942,7 @@ def ocr(im):
 
 
 def shutdown():
+    _flush_prefs_save()
     _set_kbd_focus(False)
     player.stop_and_close()
     loop.quit()
@@ -1327,6 +1345,7 @@ button { background: transparent; color: #cfcfcf; box-shadow: none; border: 0; p
 .width-preset { background: #262626; color: #b0b0b0; border-radius: 6px; font: 600 11px monospace; min-height: 24px; padding: 0 6px; }
 .width-preset:hover { background: #333333; color: #efefef; }
 .width-preset.width-preset-on { background: #ea9e24; color: #141414; }
+.settings-sep { background: #333333; min-height: 1px; margin: 2px 0; }
 """)
 Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 800)
 
@@ -1341,8 +1360,10 @@ _ui = {
     "last_margins": None,
     "size": (_init_prefs["card_width"], 200),
     "card_width": _init_prefs["card_width"],
+    "card_height": _init_prefs["card_height"],
     "app_settings_open": False,
     "syncing_width": False,
+    "syncing_height": False,
     "width_save_timer": None,
     "app_settings_btn": None,
     "app_settings_icon": None,
@@ -1350,6 +1371,10 @@ _ui = {
     "width_scale": None,
     "width_val_lbl": None,
     "width_preset_btns": [],
+    "height_scale": None,
+    "height_val_lbl": None,
+    "height_preset_btns": [],
+    "edit_scroll": None,
     "preset_uuid": "",
     "active_preset": ("", "", ""),
     "active_preset_linked_slug": "",
@@ -1585,23 +1610,34 @@ def _update_window_geometry():
     tabs_open = bool(_ui["tabs_open"])
     loop_open = bool(_ui["loop_open"])
     card_w = max(MIN_CARD_W, min(MAX_CARD_W, int(_ui["card_width"])))
+    card_h = max(MIN_CARD_H, min(MAX_CARD_H, int(_ui["card_height"])))
     inner_w = max(320, card_w - CARD_PAD_X)
+    avail_tab_h = max(160, card_h - CARD_CHROME_H)
+    tab_h = max(150, int(avail_tab_h * 0.60)) if (tabs_open and loop_open) else avail_tab_h
+    loop_max_h = max(160, int(avail_tab_h * 0.55)) if (tabs_open and loop_open) else max(320, avail_tab_h + 170)
+    edit_max_h = max(300, avail_tab_h + 120)
+
     root_box.set_size_request(inner_w, -1)
     win.set_default_size(card_w, -1)
 
     t_scroll = _ui["tabs_scroll"]
     l_scroll = _ui["loop_scroll"]
-    tab_h = 210 if (tabs_open and loop_open) else 340
+    e_scroll = _ui["edit_scroll"]
     if t_scroll is not None:
-        t_scroll.set_min_content_height(tab_h if tabs_open else 0)
+        # Reset min before max so GTK never asserts min <= max during shrink.
+        t_scroll.set_min_content_height(0)
         t_scroll.set_max_content_height(tab_h)
+        t_scroll.set_min_content_height(tab_h if tabs_open else 0)
     if l_scroll is not None:
-        l_scroll.set_max_content_height(210 if (tabs_open and loop_open) else 510)
+        l_scroll.set_max_content_height(loop_max_h)
+    if e_scroll is not None:
+        e_scroll.set_max_content_height(edit_max_h)
 
     win.queue_resize()
+    eff_h = card_h if tabs_open else _ui["size"][1]
     if _ui["pos"] is not None:
         px, py, pw, ph, _pmon = _ui["pos"]
-        _position(px, py, pw, ph, card_w, _ui["size"][1])
+        _position(px, py, pw, ph, card_w, eff_h)
     _ui["size"] = (card_w, _ui["size"][1])
     if _ui["timeline"] is not None:
         _ui["timeline"].queue_draw()
@@ -1622,30 +1658,15 @@ def _cancel_width_save_timer():
         _ui["width_save_timer"] = None
 
 
-def _refresh_width_widgets():
-    w = int(_ui["card_width"])
-    _ui["syncing_width"] = True
-    try:
-        lbl = _ui["width_val_lbl"]
-        if lbl is not None:
-            lbl.set_label(f"{w} px")
-        sc = _ui["width_scale"]
-        if sc is not None and abs(sc.get_value() - w) > 0.5:
-            sc.set_value(float(w))
-        for pw, btn in _ui["width_preset_btns"]:
-            if pw == w:
-                btn.add_css_class("width-preset-on")
-            else:
-                btn.remove_css_class("width-preset-on")
-    finally:
-        _ui["syncing_width"] = False
+def _flush_prefs_save():
+    tid = _ui["width_save_timer"]
+    if tid is not None:
+        GLib.source_remove(tid)
+        _ui["width_save_timer"] = None
+        save_prefs()
 
 
-def _set_card_width(new_w, save_now=False):
-    snapped = max(MIN_CARD_W, min(MAX_CARD_W, int(round(new_w / 10.0) * 10)))
-    _ui["card_width"] = snapped
-    _refresh_width_widgets()
-    _update_window_geometry()
+def _schedule_prefs_save(save_now=False):
     _cancel_width_save_timer()
     if save_now:
         save_prefs()
@@ -1657,6 +1678,55 @@ def _set_card_width(new_w, save_now=False):
         _ui["width_save_timer"] = GLib.timeout_add(200, _save_later)
 
 
+def _refresh_size_widgets():
+    w = int(_ui["card_width"])
+    h = int(_ui["card_height"])
+    _ui["syncing_width"] = True
+    _ui["syncing_height"] = True
+    try:
+        wl = _ui["width_val_lbl"]
+        if wl is not None:
+            wl.set_label(f"{w} px")
+        ws = _ui["width_scale"]
+        if ws is not None and abs(ws.get_value() - w) > 0.5:
+            ws.set_value(float(w))
+        for pw, btn in _ui["width_preset_btns"]:
+            if pw == w:
+                btn.add_css_class("width-preset-on")
+            else:
+                btn.remove_css_class("width-preset-on")
+        hl = _ui["height_val_lbl"]
+        if hl is not None:
+            hl.set_label(f"{h} px")
+        hs = _ui["height_scale"]
+        if hs is not None and abs(hs.get_value() - h) > 0.5:
+            hs.set_value(float(h))
+        for ph, btn in _ui["height_preset_btns"]:
+            if ph == h:
+                btn.add_css_class("width-preset-on")
+            else:
+                btn.remove_css_class("width-preset-on")
+    finally:
+        _ui["syncing_width"] = False
+        _ui["syncing_height"] = False
+
+
+def _set_card_width(new_w, save_now=False):
+    snapped = max(MIN_CARD_W, min(MAX_CARD_W, int(round(new_w / 10.0) * 10)))
+    _ui["card_width"] = snapped
+    _refresh_size_widgets()
+    _update_window_geometry()
+    _schedule_prefs_save(save_now=save_now)
+
+
+def _set_card_height(new_h, save_now=False):
+    snapped = max(MIN_CARD_H, min(MAX_CARD_H, int(round(new_h / 10.0) * 10)))
+    _ui["card_height"] = snapped
+    _refresh_size_widgets()
+    _update_window_geometry()
+    _schedule_prefs_save(save_now=save_now)
+
+
 def _set_app_settings_open(open_state):
     open_state = bool(open_state)
     if open_state:
@@ -1665,9 +1735,10 @@ def _set_app_settings_open(open_state):
         if _ui["vol_open"]:
             _set_vol_open(False)
         _close_tab_popups()
-        _refresh_width_widgets()
+        _refresh_size_widgets()
     else:
         _stop_nudge_repeat()
+        _flush_prefs_save()
     _ui["app_settings_open"] = open_state
     drawer = _ui["app_settings_drawer"]
     btn = _ui["app_settings_btn"]
@@ -1692,32 +1763,57 @@ def _attach_hold_repeat(btn, callback, active_check, delay_ms=350, interval_ms=8
     gest = Gtk.GestureClick()
     gest.set_button(1)
     gest.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+    held = [False]
+
+    def _stop(*_a):
+        held[0] = False
+        _stop_nudge_repeat()
 
     def _on_press(*_a):
         _stop_nudge_repeat()
+        held[0] = True
         callback()
+        if not held[0] or not gest.is_active():
+            held[0] = False
+            return
 
         def _repeat():
-            if not active_check() or not _ui["song"] or not win.get_visible():
+            if not held[0] or not gest.is_active() or not btn.get_mapped() or not active_check() or not _ui["song"] or not win.get_visible():
+                held[0] = False
                 _ui["nudge_timer"] = None
                 return False
             callback()
+            if not held[0] or not gest.is_active():
+                held[0] = False
+                _ui["nudge_timer"] = None
+                return False
             return True
 
         def _start_repeat():
-            if not active_check() or not _ui["song"] or not win.get_visible():
+            if not held[0] or not gest.is_active() or not btn.get_mapped() or not active_check() or not _ui["song"] or not win.get_visible():
+                held[0] = False
                 _ui["nudge_timer"] = None
                 return False
             callback()
+            if not held[0] or not gest.is_active():
+                held[0] = False
+                _ui["nudge_timer"] = None
+                return False
             _ui["nudge_timer"] = GLib.timeout_add(interval_ms, _repeat)
             return False
 
         _ui["nudge_timer"] = GLib.timeout_add(delay_ms, _start_repeat)
 
     gest.connect("pressed", _on_press)
-    gest.connect("released", lambda *_a: _stop_nudge_repeat())
-    gest.connect("cancel", lambda *_a: _stop_nudge_repeat())
+    gest.connect("released", _stop)
+    gest.connect("cancel", _stop)
+    gest.connect("stopped", _stop)
+    gest.connect("unpaired-release", _stop)
     btn.add_controller(gest)
+
+    mot = Gtk.EventControllerMotion()
+    mot.connect("leave", lambda *_a: _stop() if held[0] else None)
+    btn.add_controller(mot)
 
 
 def _is_descendant(widget, ancestor):
@@ -4163,6 +4259,9 @@ _win_click = Gtk.GestureClick()
 _win_click.set_button(1)
 _win_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
 _win_click.connect("pressed", _on_win_capture_click)
+_win_click.connect("released", lambda *_a: _stop_nudge_repeat())
+_win_click.connect("stopped", lambda *_a: _stop_nudge_repeat())
+_win_click.connect("unpaired-release", lambda *_a: _stop_nudge_repeat())
 win.add_controller(_win_click)
 
 _key_ctrl = Gtk.EventControllerKey()
@@ -5058,8 +5157,9 @@ def _build_player(song):
     tabs_scroll.set_overlay_scrolling(True)
     tabs_scroll.set_kinetic_scrolling(False)
     tabs_scroll.set_propagate_natural_height(True)
-    tabs_scroll.set_min_content_height(340)
-    tabs_scroll.set_max_content_height(340)
+    _init_tab_h = max(160, int(_ui["card_height"]) - CARD_CHROME_H)
+    tabs_scroll.set_min_content_height(0)
+    tabs_scroll.set_max_content_height(_init_tab_h)
     tabs_scroll.set_focusable(False)
 
     def _on_tab_seek(target):
@@ -5294,6 +5394,7 @@ def _build_player(song):
     _ui["edit_btn"] = edit_btn
     _ui["edit_icon"] = edit_icon
     _ui["edit_drawer"] = edit_drawer
+    _ui["edit_scroll"] = edit_scroll
     _ui["edit_rows_box"] = edit_rows_box
     _ui["edit_sgs"] = (sg_ord, sg_sc, sg_del)
     _ui["edit_open"] = False
@@ -5413,6 +5514,9 @@ def _render_song_info(song_info, x, y, width, height, monitor, bank_changed=Fals
     _ui["width_scale"] = None
     _ui["width_val_lbl"] = None
     _ui["width_preset_btns"] = []
+    _ui["height_scale"] = None
+    _ui["height_val_lbl"] = None
+    _ui["height_preset_btns"] = []
     _ui["songs_drawer"] = None
     _ui["songs_scroll"] = None
     _ui["songs_rows_box"] = None
@@ -5447,6 +5551,7 @@ def _render_song_info(song_info, x, y, width, height, monitor, bank_changed=Fals
     _ui["edit_btn"] = None
     _ui["edit_icon"] = None
     _ui["edit_drawer"] = None
+    _ui["edit_scroll"] = None
     _ui["edit_rows_box"] = None
     _ui["edit_sgs"] = None
     _ui["edit_open"] = False
@@ -5489,6 +5594,7 @@ def _render_song_info(song_info, x, y, width, height, monitor, bank_changed=Fals
     _ui["song"] = song
 
     init_card_w = max(MIN_CARD_W, min(MAX_CARD_W, int(_ui["card_width"])))
+    init_card_h = max(MIN_CARD_H, min(MAX_CARD_H, int(_ui["card_height"])))
     init_inner_w = max(320, init_card_w - CARD_PAD_X)
 
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -5556,7 +5662,7 @@ def _render_song_info(song_info, x, y, width, height, monitor, bank_changed=Fals
     w_minus.set_focus_on_click(False)
     _attach_hold_repeat(
         w_minus,
-        lambda: _set_card_width(_ui["card_width"] - 20, save_now=True),
+        lambda: _set_card_width(_ui["card_width"] - 20, save_now=False),
         active_check=lambda: _ui["app_settings_open"],
     )
     width_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, float(MIN_CARD_W), float(MAX_CARD_W), 10.0)
@@ -5578,7 +5684,7 @@ def _render_song_info(song_info, x, y, width, height, monitor, bank_changed=Fals
     w_plus.set_focus_on_click(False)
     _attach_hold_repeat(
         w_plus,
-        lambda: _set_card_width(_ui["card_width"] + 20, save_now=True),
+        lambda: _set_card_width(_ui["card_width"] + 20, save_now=False),
         active_check=lambda: _ui["app_settings_open"],
     )
     width_ctrl.append(w_minus)
@@ -5599,10 +5705,79 @@ def _render_song_info(song_info, x, y, width, height, monitor, bank_changed=Fals
         preset_row.append(pb)
         width_preset_btns.append((pw, pb))
     app_settings_drawer.append(preset_row)
+
+    sep = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+    sep.add_css_class("settings-sep")
+    app_settings_drawer.append(sep)
+
+    height_hdr = Gtk.Box(spacing=8)
+    height_title = Gtk.Label(label="WINDOW HEIGHT", xalign=0.0, hexpand=True)
+    height_title.add_css_class("edit-hdr")
+    height_val_lbl = Gtk.Label(label=f"{init_card_h} px", xalign=1.0)
+    height_val_lbl.add_css_class("width-val")
+    height_val_lbl.set_width_chars(7)
+    height_hdr.append(height_title)
+    height_hdr.append(height_val_lbl)
+    app_settings_drawer.append(height_hdr)
+
+    height_ctrl = Gtk.Box(spacing=6)
+    h_minus = Gtk.Button(label="−")
+    h_minus.add_css_class("loop-nudge")
+    h_minus.set_focusable(False)
+    h_minus.set_focus_on_click(False)
+    _attach_hold_repeat(
+        h_minus,
+        lambda: _set_card_height(_ui["card_height"] - 20, save_now=False),
+        active_check=lambda: _ui["app_settings_open"],
+    )
+    height_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, float(MIN_CARD_H), float(MAX_CARD_H), 10.0)
+    height_scale.add_css_class("vol-scale")
+    height_scale.set_hexpand(True)
+    height_scale.set_draw_value(False)
+    height_scale.set_focusable(False)
+    height_scale.set_value(float(init_card_h))
+
+    def _on_height_scale_changed(sc):
+        if _ui["syncing_height"]:
+            return
+        _set_card_height(int(round(sc.get_value())), save_now=False)
+
+    height_scale.connect("value-changed", _on_height_scale_changed)
+    h_plus = Gtk.Button(label="+")
+    h_plus.add_css_class("loop-nudge")
+    h_plus.set_focusable(False)
+    h_plus.set_focus_on_click(False)
+    _attach_hold_repeat(
+        h_plus,
+        lambda: _set_card_height(_ui["card_height"] + 20, save_now=False),
+        active_check=lambda: _ui["app_settings_open"],
+    )
+    height_ctrl.append(h_minus)
+    height_ctrl.append(height_scale)
+    height_ctrl.append(h_plus)
+    app_settings_drawer.append(height_ctrl)
+
+    h_preset_row = Gtk.Box(spacing=4, homogeneous=True)
+    height_preset_btns = []
+    for ph in HEIGHT_PRESETS:
+        pb = Gtk.Button(label=str(ph))
+        pb.add_css_class("width-preset")
+        if ph == init_card_h:
+            pb.add_css_class("width-preset-on")
+        pb.set_focusable(False)
+        pb.set_focus_on_click(False)
+        pb.connect("clicked", lambda _b, h=ph: _set_card_height(h, save_now=True))
+        h_preset_row.append(pb)
+        height_preset_btns.append((ph, pb))
+    app_settings_drawer.append(h_preset_row)
+
     _ui["app_settings_drawer"] = app_settings_drawer
     _ui["width_scale"] = width_scale
     _ui["width_val_lbl"] = width_val_lbl
     _ui["width_preset_btns"] = width_preset_btns
+    _ui["height_scale"] = height_scale
+    _ui["height_val_lbl"] = height_val_lbl
+    _ui["height_preset_btns"] = height_preset_btns
 
     songs_drawer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     songs_drawer.add_css_class("songs-drawer")
